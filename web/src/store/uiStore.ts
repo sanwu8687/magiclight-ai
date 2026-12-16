@@ -19,10 +19,11 @@ import type { MotionTrackingRegion } from "../lib/types";
 export type Panel = "agent" | "media" | "preview" | "inspector" | "timeline";
 /** Top-level app view (SPEC: 启动先进主页). The editor is one of four primary views;
  *  switching is in-app (no router) so editor state survives navigation. */
-export type AppView = "home" | "editor" | "motion" | "settings" | "library";
+export type AppView = "home" | "editor" | "motion" | "studio" | "settings" | "library";
 export type ToolMode = "pointer" | "razor";
 export type LayoutPreset = "default" | "media" | "vertical";
 export type SettingsPaneId =
+  | "studio"
   | "general"
   | "appearance"
   | "import"
@@ -96,6 +97,7 @@ function loadAppView(): AppView {
     stored.value !== "home" &&
     stored.value !== "editor" &&
     stored.value !== "motion" &&
+    stored.value !== "studio" &&
     stored.value !== "library"
   ) {
     if (stored.value !== null) discardPersisted(LS.view);
@@ -483,7 +485,7 @@ interface UiState {
 export const createEditorUiStore = () => create<UiState>((set, get) => ({
   view: loadAppView(),
   setView: (view) => {
-    if (view === "home" || view === "editor" || view === "motion" || view === "library") {
+    if (view === "home" || view === "editor" || view === "motion" || view === "library" || view === "studio") {
       persist(LS.view, view);
     } else {
       discardPersisted(LS.view);

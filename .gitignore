@@ -26,3 +26,13 @@ Thumbs.db
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# MagicLight AI local runtime configs & caches
+sidecar/config/llm_custom.json
+sidecar/config/llm_providers.json
+release-assets/
+*.db
+*.db-shm
+*.db-wal
+__pycache__/
+*.pyc

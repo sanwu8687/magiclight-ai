@@ -42,7 +42,7 @@ class UpdaterAttestationTests(unittest.TestCase):
 
     def write(self):
         return self.generator().write_attestation(
-            repository="appergb/OpenTake",
+            repository="sanwu8687/magiclight-ai",
             tag="v1.0.0-beta.3",
             version="1.0.0-beta.3",
             source_sha=SOURCE_SHA,
@@ -55,7 +55,7 @@ class UpdaterAttestationTests(unittest.TestCase):
         value = self.write()
         expected = {
             "schemaVersion": 1,
-            "repository": "appergb/OpenTake",
+            "repository": "sanwu8687/magiclight-ai",
             "tag": "v1.0.0-beta.3",
             "version": "1.0.0-beta.3",
             "sourceSha": SOURCE_SHA,
@@ -85,7 +85,7 @@ class UpdaterAttestationTests(unittest.TestCase):
             {"platform": "windows-x86_64"},
         )
         defaults = {
-            "repository": "appergb/OpenTake",
+            "repository": "sanwu8687/magiclight-ai",
             "tag": "v1.0.0-beta.3",
             "version": "1.0.0-beta.3",
             "source_sha": SOURCE_SHA,
@@ -111,7 +111,7 @@ class UpdaterAttestationTests(unittest.TestCase):
             artifact.write_bytes(platform.encode("ascii"))
             with self.subTest(platform=platform):
                 value = generator.write_attestation(
-                    repository="appergb/OpenTake",
+                    repository="sanwu8687/magiclight-ai",
                     tag="v1.0.0-beta.3",
                     version="1.0.0-beta.3",
                     source_sha=SOURCE_SHA,
@@ -126,7 +126,7 @@ class UpdaterAttestationTests(unittest.TestCase):
         wrong_output = self.root / "latest.json"
         with self.assertRaisesRegex(generator.AttestationError, "filename"):
             generator.write_attestation(
-                repository="appergb/OpenTake",
+                repository="sanwu8687/magiclight-ai",
                 tag="v1.0.0-beta.3",
                 version="1.0.0-beta.3",
                 source_sha=SOURCE_SHA,
@@ -144,7 +144,7 @@ class UpdaterAttestationTests(unittest.TestCase):
                     generator.AttestationError, "regular|empty"
                 ):
                     generator.write_attestation(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -159,7 +159,7 @@ class UpdaterAttestationTests(unittest.TestCase):
         artifact.write_bytes(b"unsafe URL filename")
         with self.assertRaisesRegex(generator.AttestationError, "filename|URL"):
             generator.write_attestation(
-                repository="appergb/OpenTake",
+                repository="sanwu8687/magiclight-ai",
                 tag="v1.0.0-beta.3",
                 version="1.0.0-beta.3",
                 source_sha=SOURCE_SHA,

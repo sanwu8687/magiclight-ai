@@ -57,7 +57,7 @@ function loadProvider(): ByokProvider {
     v === "elevenlabs" ||
     v === "google"
     ? v
-    : "anthropic";
+    : "codex";
 }
 function loadWindowSize(): WindowSizeOpt {
   if (typeof localStorage === "undefined") return "compact";

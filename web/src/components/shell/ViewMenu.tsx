@@ -508,7 +508,9 @@ async function installNativeApplicationMenu(): Promise<() => void> {
  *  ViewMenu because both surfaces share one command/check-state contract. */
 export function ApplicationMenuBridge() {
   useEffect(() => {
-    if (!isTauri) return;
+    const isWindowsDesktop =
+      typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+    if (!isTauri || isWindowsDesktop) return;
     let disposed = false;
     let cleanup: (() => void) | undefined;
     void installNativeApplicationMenu()

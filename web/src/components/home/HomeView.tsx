@@ -416,6 +416,7 @@ function Sidebar({
 
       <div style={{ height: "var(--space-md)" }} />
       <SidebarRow icon={Library} label={t("library.entry")} onClick={() => setView("library")} />
+      <SidebarRow icon={Sparkles} label="Studio 制片台" onClick={() => setView("studio")} />
 
       <div style={{ flex: 1 }} />
 

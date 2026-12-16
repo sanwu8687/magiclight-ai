@@ -22,6 +22,7 @@ import {
   Library,
   Film,
   Captions,
+  Clapperboard,
 } from "lucide-react";
 import { Icon } from "../ui/Icon";
 import { ViewMenu } from "./ViewMenu";
@@ -243,6 +244,29 @@ export function TitleBar() {
 
         <ViewMenu />
       </nav>
+
+      <button
+        title="Studio 制片台"
+        aria-label="Studio 制片台"
+        aria-current={view === "studio" ? "page" : undefined}
+        onClick={() => setView("studio")}
+        className="hover-area"
+        style={{
+          height: 24,
+          padding: "0 8px",
+          borderRadius: 5,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 4,
+          fontSize: 11,
+          fontWeight: 500,
+          color: view === "studio" ? "var(--text-primary)" : "var(--text-secondary)",
+          opacity: view === "studio" ? 1 : 0.78,
+        }}
+      >
+        <Icon icon={Clapperboard} size={12} />
+        <span>Studio</span>
+      </button>
 
       <div data-tauri-drag-region style={{ flex: 1 }} />
 

@@ -11,6 +11,7 @@ members = [
     "crates/opentake-agent",
     "crates/opentake-gen",
     "crates/opentake-core",
+    "crates/opentake-studio-cli",
     "src-tauri",
 ]
 

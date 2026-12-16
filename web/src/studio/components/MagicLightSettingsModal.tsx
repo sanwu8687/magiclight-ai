@@ -1,0 +1,855 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  CheckCircle2,
+  Cpu,
+  ExternalLink,
+  Keyboard,
+  RefreshCw,
+  Save,
+  Settings2,
+  Sparkles,
+  Wrench,
+  X,
+  XCircle,
+} from "lucide-react";
+import { isTauri, openUpdateReleases } from "../../lib/api";
+import { useSettingsStore } from "../../store/settingsStore";
+import { useEditorUiStore, type SettingsPaneId } from "../../store/uiStore";
+import { useUpdateStore } from "../../store/updateStore";
+import { studioApi } from "../api";
+import { useStudioStore } from "../store/useStudioStore";
+import { isWindowsTauri, WindowControls } from "./WindowControls";
+import type {
+  CodexConfigInfo,
+  EnvironmentDiagnosticsReport,
+  StudioGlobalSettings,
+} from "../types";
+import { UpdateSettingsControl } from "../../components/settings/UpdateDialog";
+
+type ModalTabId = "workflow" | "env" | "shortcuts" | "updates";
+
+const GITHUB_RELEASES_WEB_URL = "https://github.com/sanwu8687/magiclight-ai/releases";
+
+function mapPaneToModalTab(pane: SettingsPaneId): ModalTabId {
+  if (pane === "shortcuts") return "shortcuts";
+  if (pane === "about") return "updates";
+  if (pane === "appearance" || pane === "import" || pane === "storage") return "env";
+  return "workflow";
+}
+
+const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
+  {
+    title: "粗剪时间线操作",
+    items: [
+      ["播放 / 暂停", "Space"],
+      ["撤销 / 重做", "Ctrl+Z / Ctrl+Shift+Z"],
+      ["删除选中片段", "Delete / Backspace"],
+      ["保存工程", "Ctrl+S"],
+      ["新建独立工程", "Ctrl+N"],
+    ],
+  },
+  {
+    title: "工作区视图与布局",
+    items: [
+      ["显示 / 隐藏素材面板", "Ctrl+0"],
+      ["显示 / 隐藏检查器", "Ctrl+Alt+0"],
+      ["显示 / 隐藏 AI 面板", "Ctrl+Alt+A"],
+      ["最大化当前聚焦面板", "`"],
+      ["布局预设（默认 / 素材 / 竖屏）", "Ctrl+1 / 2 / 3"],
+    ],
+  },
+];
+
+export function MagicLightSettingsModal() {
+  const settingsPane = useEditorUiStore((s) => s.settingsPane);
+  const setSettingsOpen = useEditorUiStore((s) => s.setSettingsOpen);
+
+  const proxyPlaybackEnabled = useSettingsStore((s) => s.proxyPlaybackEnabled);
+  const setProxyPlaybackEnabled = useSettingsStore((s) => s.setProxyPlaybackEnabled);
+  const updatePhase = useUpdateStore((s) => s.phase);
+  const updateError = useUpdateStore((s) => s.error);
+
+  const { llmSnapshot, refreshLlmProviders, selectLlmProvider, setError } = useStudioStore();
+
+  const [tab, setTab] = useState<ModalTabId>(() => mapPaneToModalTab(settingsPane));
+  const [settings, setSettings] = useState<StudioGlobalSettings | null>(null);
+  const [codexInfo, setCodexInfo] = useState<CodexConfigInfo | null>(null);
+  const [diagnostics, setDiagnostics] = useState<EnvironmentDiagnosticsReport | null>(null);
+  const [customCodexModel, setCustomCodexModel] = useState("gpt-5.6-sol");
+  const [reasoningEffort, setReasoningEffort] = useState<"low" | "medium" | "high">("low");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [sidecarError, setSidecarError] = useState<string | null>(null);
+
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  const closeModal = useCallback(() => {
+    setSettingsOpen(false);
+  }, [setSettingsOpen]);
+
+  useEffect(() => {
+    setTab(mapPaneToModalTab(settingsPane));
+  }, [settingsPane]);
+
+  useEffect(() => {
+    panelRef.current?.focus({ preventScroll: true });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeModal();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [closeModal]);
+
+  const loadAll = useCallback(async () => {
+    setBusy(true);
+    setSidecarError(null);
+    try {
+      const diag = await studioApi.getSystemDiagnostics();
+      setDiagnostics(diag);
+      setSettings(diag.settings);
+      setCodexInfo(diag.codexConfig);
+      setCustomCodexModel(diag.codexConfig.model || diag.settings.codexModel || "gpt-5.6-sol");
+      const eff = diag.codexConfig.reasoningEffort || diag.settings.codexReasoningEffort;
+      if (eff === "low" || eff === "medium" || eff === "high") {
+        setReasoningEffort(eff);
+      }
+      await refreshLlmProviders(false);
+    } catch (e) {
+      setSidecarError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }, [refreshLlmProviders]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  async function handleSaveSettings(overridePatch?: Partial<StudioGlobalSettings>) {
+    if (!settings) return;
+    setBusy(true);
+    setNotice(null);
+    setSidecarError(null);
+    try {
+      const next = await studioApi.updateStudioSettings({
+        ...settings,
+        codexModel: customCodexModel.trim() || settings.codexModel,
+        codexReasoningEffort: reasoningEffort,
+        ...(overridePatch || {}),
+      });
+      setSettings(next);
+      setNotice("全局配置已保存生效");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setSidecarError(msg);
+      setError(msg);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleApplyCodexModel() {
+    if (!customCodexModel.trim()) return;
+    setBusy(true);
+    setNotice(null);
+    setSidecarError(null);
+    try {
+      const nextCodex = await studioApi.updateCodexConfig({
+        model: customCodexModel.trim(),
+        reasoningEffort,
+      });
+      setCodexInfo(nextCodex);
+      const updated = await studioApi.updateStudioSettings({
+        defaultLlmProviderId: "codex",
+        codexModel: nextCodex.model || customCodexModel.trim(),
+        codexReasoningEffort: reasoningEffort,
+      });
+      setSettings(updated);
+      await selectLlmProvider("codex");
+      await loadAll();
+      setNotice(`已切换 Codex 默认模型为 ${nextCodex.model} 并设为首选调度引擎`);
+    } catch (e) {
+      setSidecarError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleOpenReleasesPage() {
+    if (isTauri) {
+      void openUpdateReleases().catch(() => {
+        window.open(GITHUB_RELEASES_WEB_URL, "_blank", "noopener,noreferrer");
+      });
+    } else {
+      window.open(GITHUB_RELEASES_WEB_URL, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  const navItems: Array<{ id: ModalTabId; label: string; desc: string; icon: typeof Settings2 }> = [
+    { id: "workflow", label: "工作流与模型", desc: "Codex / 立项默认参数", icon: Sparkles },
+    { id: "env", label: "剪辑与环境", desc: "播放性能 / CLI 路径 / 自检", icon: Wrench },
+    { id: "shortcuts", label: "快捷键", desc: "粗剪时间线操作键位", icon: Keyboard },
+    { id: "updates", label: "版本更新", desc: `v${__APP_VERSION__} 检查升级`, icon: RefreshCw },
+  ];
+
+  const cardStyle: React.CSSProperties = {
+    padding: 16,
+    borderRadius: 10,
+    border: "1px solid #232C3D",
+    background: "#131822",
+    display: "flex",
+    flexDirection: "column",
+    gap: 12,
+  };
+
+  const labelStyle: React.CSSProperties = {
+    fontSize: 12,
+    color: "#9AA7BD",
+    display: "flex",
+    flexDirection: "column",
+    gap: 5,
+  };
+
+  return (
+    <div
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeModal();
+      }}
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 1000,
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: 24,
+        background: "rgba(5, 8, 14, 0.72)",
+        backdropFilter: "blur(10px)",
+      }}
+    >
+      {isWindowsTauri() && (
+        <div
+          data-tauri-drag-region
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            right: 0,
+            height: 44,
+            display: "flex",
+            justifyContent: "flex-end",
+            alignItems: "stretch",
+            paddingRight: 16,
+            zIndex: 1001,
+          }}
+        >
+          <WindowControls />
+        </div>
+      )}
+      <div
+        ref={panelRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="魔光 AI 设置中心"
+        tabIndex={-1}
+        className="ot-studio-root"
+        style={{
+          width: "min(960px, 100%)",
+          height: "min(650px, 100%)",
+          borderRadius: 12,
+          border: "1px solid #28344B",
+          background: "#0B0E14",
+          boxShadow: "0 28px 80px rgba(0, 0, 0, 0.65)",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+        }}
+      >
+        {/* Top Modal Header */}
+        <div
+          style={{
+            height: 52,
+            flexShrink: 0,
+            padding: "0 18px",
+            background: "#0F131B",
+            borderBottom: "1px solid #1E2738",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div
+              style={{
+                width: 28,
+                height: 28,
+                borderRadius: 7,
+                background: "rgba(37, 99, 235, 0.16)",
+                border: "1px solid rgba(96, 165, 250, 0.35)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Settings2 size={15} color="#60A5FA" />
+            </div>
+            <div>
+              <div style={{ fontSize: 14, fontWeight: 700, color: "#EEF2F8" }}>
+                魔光 AI · 设置中心
+              </div>
+              <div style={{ fontSize: 11, color: "#647188" }}>MagicLight AI Studio Preferences</div>
+            </div>
+            <span
+              style={{
+                fontSize: 11,
+                fontWeight: 600,
+                padding: "2px 8px",
+                borderRadius: 999,
+                background: "#171D29",
+                border: "1px solid #28344B",
+                color: "#93C5FD",
+              }}
+            >
+              v{__APP_VERSION__}
+            </span>
+          </div>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button type="button" className="ot-btn ot-btn-primary" style={{ height: 30, padding: "0 14px" }} onClick={closeModal}>
+              完成
+            </button>
+            <button
+              type="button"
+              className="ot-btn"
+              aria-label="关闭设置"
+              style={{ width: 30, height: 30, padding: 0, justifyContent: "center" }}
+              onClick={closeModal}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        </div>
+
+        {/* Body: Left Nav + Main Scroll Area */}
+        <div style={{ flex: 1, minHeight: 0, display: "flex", overflow: "hidden" }}>
+          <nav
+            style={{
+              width: 210,
+              flexShrink: 0,
+              background: "#0D1118",
+              borderRight: "1px solid #1E2738",
+              padding: 12,
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+            }}
+          >
+            {navItems.map((item) => {
+              const IconComp = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  style={{
+                    width: "100%",
+                    textAlign: "left",
+                    padding: "10px 12px",
+                    borderRadius: 8,
+                    border: `1px solid ${active ? "rgba(59, 130, 246, 0.5)" : "transparent"}`,
+                    background: active ? "rgba(37, 99, 235, 0.16)" : "transparent",
+                    color: active ? "#EEF2F8" : "#9AA7BD",
+                    cursor: "pointer",
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: 10,
+                    transition: "all 0.12s ease",
+                  }}
+                >
+                  <IconComp size={15} color={active ? "#60A5FA" : "#647188"} style={{ marginTop: 2, flexShrink: 0 }} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 13, fontWeight: active ? 700 : 600 }}>{item.label}</div>
+                    <div style={{ fontSize: 11, color: active ? "#93C5FD" : "#647188", marginTop: 1 }}>{item.desc}</div>
+                  </div>
+                </button>
+              );
+            })}
+          </nav>
+
+          <main className="ot-studio-scroll" style={{ flex: 1, minWidth: 0, overflowY: "auto", padding: 20 }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              {sidecarError && (
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    background: "rgba(239, 68, 68, 0.14)",
+                    border: "1px solid rgba(239, 68, 68, 0.4)",
+                    fontSize: 12,
+                    color: "#FCA5A5",
+                  }}
+                >
+                  Sidecar 提示：{sidecarError}
+                </div>
+              )}
+
+              {notice && (
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    borderRadius: 8,
+                    background: "rgba(16, 185, 129, 0.14)",
+                    border: "1px solid rgba(16, 185, 129, 0.4)",
+                    fontSize: 12,
+                    color: "#6EE7B7",
+                  }}
+                >
+                  {notice}
+                </div>
+              )}
+
+              {tab === "workflow" && (
+                <>
+                  <div style={cardStyle}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8", display: "flex", alignItems: "center", gap: 6 }}>
+                          <Sparkles size={14} color="#60A5FA" /> 剪辑与分镜 AI 调度 / Codex 模型
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#9AA7BD", marginTop: 2 }}>
+                          当前调度后端：<strong style={{ color: "#60A5FA" }}>{llmSnapshot?.selectedId || settings?.defaultLlmProviderId || "codex"}</strong>
+                          {codexInfo?.model && (
+                            <span style={{ marginLeft: 10 }}>
+                              · Codex 配置：<strong style={{ color: "#34D399" }}>{codexInfo.model}</strong> ({codexInfo.reasoningEffort || "low"})
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button type="button" className="ot-btn" style={{ height: 28, padding: "0 10px" }} disabled={busy} onClick={() => void loadAll()}>
+                        <RefreshCw size={12} /> {busy ? "刷新中..." : "刷新引擎"}
+                      </button>
+                    </div>
+
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {(llmSnapshot?.providers || []).map((pv) => (
+                        <button
+                          key={pv.id}
+                          type="button"
+                          disabled={!pv.available || busy}
+                          className={`ot-btn${llmSnapshot?.selectedId === pv.id ? " ot-btn-primary" : ""}`}
+                          style={{ height: 28, padding: "0 10px", fontSize: 11.5, opacity: pv.available ? 1 : 0.42 }}
+                          title={pv.reason}
+                          onClick={async () => {
+                            await selectLlmProvider(pv.id);
+                            if (settings) {
+                              const next = await studioApi.updateStudioSettings({ defaultLlmProviderId: pv.id });
+                              setSettings(next);
+                            }
+                            setNotice(`已切换全局默认 AI 后端为 ${pv.label}`);
+                          }}
+                        >
+                          <Cpu size={12} /> {pv.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div style={{ height: 1, background: "#1E2738" }} />
+
+                    <div style={{ display: "grid", gridTemplateColumns: "1.45fr 0.75fr auto", gap: 8, alignItems: "end" }}>
+                      <label style={labelStyle}>
+                        Codex 模型型号（预设或自定义写入 `~/.codex/config.toml`）
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <select
+                            className="ot-input"
+                            style={{ width: 200 }}
+                            value={(codexInfo?.presets || []).some((p) => p.id === customCodexModel) ? customCodexModel : "__custom__"}
+                            onChange={(e) => {
+                              if (e.target.value !== "__custom__") setCustomCodexModel(e.target.value);
+                            }}
+                          >
+                            {(codexInfo?.presets || [
+                              { id: "codex-6.3", label: "Codex 6.3（高阶剪辑推荐）" },
+                              { id: "gpt-5.6-sol", label: "GPT-5.6-SOL（当前本机默认）" },
+                              { id: "gpt-5.3-codex", label: "GPT-5.3-Codex（轻量高速）" },
+                            ]).map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.label}
+                              </option>
+                            ))}
+                            <option value="__custom__">自定义型号...</option>
+                          </select>
+                          <input
+                            className="ot-input"
+                            style={{ flex: 1 }}
+                            value={customCodexModel}
+                            onChange={(e) => setCustomCodexModel(e.target.value)}
+                            placeholder="例如 codex-6.3"
+                          />
+                        </div>
+                      </label>
+
+                      <label style={labelStyle}>
+                        推理强度
+                        <select
+                          className="ot-input"
+                          value={reasoningEffort}
+                          onChange={(e) => setReasoningEffort(e.target.value as "low" | "medium" | "high")}
+                        >
+                          <option value="low">low（快速）</option>
+                          <option value="medium">medium（均衡）</option>
+                          <option value="high">high（深度）</option>
+                        </select>
+                      </label>
+
+                      <button
+                        type="button"
+                        className="ot-btn ot-btn-primary"
+                        style={{ height: 32, padding: "0 12px" }}
+                        disabled={busy || !customCodexModel.trim()}
+                        onClick={() => void handleApplyCodexModel()}
+                      >
+                        写入 Codex 并启用
+                      </button>
+                    </div>
+                  </div>
+
+                  {settings && (
+                    <div style={cardStyle}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>新剧目默认立项与即梦抽卡参数</div>
+                      <label style={labelStyle}>
+                        默认项目与 NAS 存储根目录
+                        <input
+                          className="ot-input"
+                          value={settings.defaultNasRoot}
+                          onChange={(e) => setSettings({ ...settings, defaultNasRoot: e.target.value })}
+                        />
+                      </label>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 8 }}>
+                        <label style={labelStyle}>
+                          默认画幅
+                          <select
+                            className="ot-input"
+                            value={settings.defaultAspectRatio}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                defaultAspectRatio: e.target.value as StudioGlobalSettings["defaultAspectRatio"],
+                              })
+                            }
+                          >
+                            <option value="9:16">9:16 竖屏短剧</option>
+                            <option value="16:9">16:9 横屏</option>
+                            <option value="3:4">3:4</option>
+                            <option value="1:1">1:1</option>
+                          </select>
+                        </label>
+                        <label style={labelStyle}>
+                          默认容器时长
+                          <select
+                            className="ot-input"
+                            value={settings.defaultCapacity}
+                            onChange={(e) =>
+                              setSettings({ ...settings, defaultCapacity: Number(e.target.value) === 15 ? 15 : 30 })
+                            }
+                          >
+                            <option value={30}>30 秒 (Seedance 2.5)</option>
+                            <option value={15}>15 秒 (2.0/2.5)</option>
+                          </select>
+                        </label>
+                        <label style={labelStyle}>
+                          默认视频模型
+                          <select
+                            className="ot-input"
+                            value={settings.defaultVideoModel}
+                            onChange={(e) => setSettings({ ...settings, defaultVideoModel: e.target.value })}
+                          >
+                            <option value="seedance_2.5">seedance_2.5</option>
+                            <option value="seedance_2.5_draft">seedance_2.5_draft</option>
+                            <option value="seedance_2.5_flash">seedance_2.5_flash</option>
+                            <option value="seedance_2.0_vip">seedance_2.0_vip</option>
+                          </select>
+                        </label>
+                        <label style={labelStyle}>
+                          默认清晰度
+                          <select
+                            className="ot-input"
+                            value={settings.defaultResolution}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                defaultResolution: e.target.value as StudioGlobalSettings["defaultResolution"],
+                              })
+                            }
+                          >
+                            <option value="480P">480P</option>
+                            <option value="720P">720P（推荐）</option>
+                            <option value="1080P">1080P</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+                        <label style={labelStyle}>
+                          默认每组卡数
+                          <input
+                            type="number"
+                            min={1}
+                            max={4}
+                            className="ot-input"
+                            value={settings.defaultTakesPerGroup}
+                            onChange={(e) => setSettings({ ...settings, defaultTakesPerGroup: Number(e.target.value) || 1 })}
+                          />
+                        </label>
+                        <label style={labelStyle}>
+                          单卡积分上限
+                          <input
+                            type="number"
+                            min={50}
+                            max={5000}
+                            className="ot-input"
+                            value={settings.creditCeilingPerTake}
+                            onChange={(e) => setSettings({ ...settings, creditCeilingPerTake: Number(e.target.value) || 300 })}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="ot-btn ot-btn-primary"
+                          style={{ height: 32, padding: "0 14px" }}
+                          disabled={busy}
+                          onClick={() => void handleSaveSettings()}
+                        >
+                          <Save size={13} /> 保存默认参数
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {tab === "env" && (
+                <>
+                  <div style={cardStyle}>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>粗剪时间线性能与 CLI 路径</div>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "8px 10px",
+                        borderRadius: 8,
+                        background: "#0D1118",
+                        border: "1px solid #232C3D",
+                        fontSize: 12.5,
+                        color: "#EEF2F8",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span>优先使用代理文件播放（大码率成片粗剪更流畅）</span>
+                      <input
+                        type="checkbox"
+                        checked={proxyPlaybackEnabled}
+                        onChange={(e) => setProxyPlaybackEnabled(e.target.checked)}
+                      />
+                    </label>
+
+                    {settings && (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8, alignItems: "end" }}>
+                        <label style={labelStyle}>
+                          即梦 CLI 命令/路径
+                          <input
+                            className="ot-input"
+                            value={settings.dreaminaCliPath}
+                            onChange={(e) => setSettings({ ...settings, dreaminaCliPath: e.target.value })}
+                          />
+                        </label>
+                        <label style={labelStyle}>
+                          FFmpeg 命令/路径
+                          <input
+                            className="ot-input"
+                            value={settings.ffmpegPath}
+                            onChange={(e) => setSettings({ ...settings, ffmpegPath: e.target.value })}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="ot-btn ot-btn-primary"
+                          style={{ height: 32, padding: "0 14px" }}
+                          disabled={busy}
+                          onClick={() => void handleSaveSettings()}
+                        >
+                          <Save size={13} /> 保存路径
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={cardStyle}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>本机工具链实时诊断</div>
+                      <button type="button" className="ot-btn" style={{ height: 28, padding: "0 10px" }} disabled={busy} onClick={() => void loadAll()}>
+                        <RefreshCw size={12} /> 重新检测
+                      </button>
+                    </div>
+                    {diagnostics ? (
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                        {[diagnostics.sidecar, diagnostics.codex, diagnostics.dreamina, diagnostics.ffmpeg, diagnostics.node].map((item) => (
+                          <div
+                            key={item.id}
+                            style={{
+                              padding: "10px 12px",
+                              borderRadius: 8,
+                              border: "1px solid #232C3D",
+                              background: "#0D1118",
+                              display: "flex",
+                              alignItems: "flex-start",
+                              gap: 8,
+                            }}
+                          >
+                            {item.available ? (
+                              <CheckCircle2 size={14} color="#34D399" style={{ marginTop: 2, flexShrink: 0 }} />
+                            ) : (
+                              <XCircle size={14} color="#F87171" style={{ marginTop: 2, flexShrink: 0 }} />
+                            )}
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: 12.5, fontWeight: 600, color: "#EEF2F8" }}>{item.label}</div>
+                              <div style={{ fontSize: 11.5, color: item.available ? "#34D399" : "#F87171", marginTop: 2 }}>
+                                {item.versionOrStatus}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: "#647188", marginTop: 2, wordBreak: "break-all" }}>
+                                {item.detail}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: "#9AA7BD" }}>正在检查本机工具链...</div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {tab === "shortcuts" && (
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                  {SHORTCUT_GROUPS.map((group) => (
+                    <div key={group.title} style={cardStyle}>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>{group.title}</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {group.items.map(([label, keys]) => (
+                          <div
+                            key={label}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              padding: "7px 10px",
+                              borderRadius: 7,
+                              background: "#0D1118",
+                              border: "1px solid #232C3D",
+                              fontSize: 12,
+                            }}
+                          >
+                            <span style={{ color: "#CBD5E1" }}>{label}</span>
+                            <kbd
+                              style={{
+                                padding: "2px 7px",
+                                borderRadius: 5,
+                                background: "#171D29",
+                                border: "1px solid #323F57",
+                                color: "#93C5FD",
+                                fontSize: 11,
+                                fontFamily: "var(--font-mono, Consolas, monospace)",
+                              }}
+                            >
+                              {keys}
+                            </kbd>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {tab === "updates" && (
+                <div style={cardStyle}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                    <div>
+                      <div style={{ fontSize: 16, fontWeight: 700, color: "#EEF2F8" }}>
+                        魔光 AI · MagicLight AI
+                      </div>
+                      <div style={{ fontSize: 12, color: "#9AA7BD", marginTop: 3 }}>
+                        当前客户端版本：<strong style={{ color: "#60A5FA" }}>v{__APP_VERSION__}</strong> · 更新源：
+                        <code style={{ marginLeft: 4, color: "#CBD5E1" }}>sanwu8687/magiclight-ai</code>
+                      </div>
+                    </div>
+                    <button type="button" className="ot-btn" onClick={handleOpenReleasesPage}>
+                      <ExternalLink size={12} /> GitHub Releases
+                    </button>
+                  </div>
+
+                  {settings && (
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: "10px 12px",
+                        borderRadius: 8,
+                        background: "#0D1118",
+                        border: "1px solid #232C3D",
+                        fontSize: 12.5,
+                        color: "#EEF2F8",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <span>启动客户端时自动检查 GitHub Release 新版本</span>
+                      <input
+                        type="checkbox"
+                        checked={settings.autoCheckUpdates}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked;
+                          setSettings({ ...settings, autoCheckUpdates: nextVal });
+                          void handleSaveSettings({ autoCheckUpdates: nextVal });
+                        }}
+                      />
+                    </label>
+                  )}
+
+                  <div
+                    style={{
+                      padding: "12px 14px",
+                      borderRadius: 8,
+                      background: "#0D1118",
+                      border: "1px solid #232C3D",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <UpdateSettingsControl />
+                    {!isTauri && (
+                      <div style={{ fontSize: 11, color: "#647188" }}>
+                        当前运行在浏览器开发预览模式；在线静默下载与 Minisign 校验安装将在打包后的桌面端生效。
+                      </div>
+                    )}
+                    {updatePhase === "error" && updateError && (
+                      <div style={{ fontSize: 11.5, color: "#FCA5A5" }}>检查更新失败：{updateError}</div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  );
+}

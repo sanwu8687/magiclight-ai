@@ -19,5 +19,25 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, "/");
+          if (norm.includes("/node_modules/")) {
+            if (norm.includes("lucide-react")) return "vendor-icons";
+            if (norm.includes("@tauri-apps")) return "vendor-tauri";
+            if (norm.includes("/react-dom/") || norm.includes("/react/") || norm.includes("/zustand/")) {
+              return "vendor-react";
+            }
+          }
+          if (norm.includes("/src/components/motion/")) {
+            return "feature-motion";
+          }
+          return undefined;
+        },
+      },
+    },
+  },
   clearScreen: false,
 });

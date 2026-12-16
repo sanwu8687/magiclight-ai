@@ -31,6 +31,7 @@ import {
 import { Icon } from "../ui/Icon";
 import { useT } from "../../i18n";
 import { useEditorUiStore } from "../../store/uiStore";
+import { useStudioStore } from "../../studio/store/useStudioStore";
 import { assetUrl } from "../../lib/asset";
 import type { LibraryEntry } from "../../lib/libraryApi";
 import {
@@ -106,7 +107,17 @@ export function LibraryView() {
         color: "var(--text-primary)",
       }}
     >
-      <CategoryTree custom={customCategories} onNavigateHome={() => setView("home")} />
+      <CategoryTree
+        custom={customCategories}
+        onNavigateHome={() => {
+          if (useStudioStore.getState().studioShellActive) {
+            useStudioStore.getState().setStudioPage("hub");
+            setView("studio");
+          } else {
+            setView("home");
+          }
+        }}
+      />
 
       <main
         style={{

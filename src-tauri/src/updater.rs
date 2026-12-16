@@ -8,20 +8,20 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, ResourceId, Runtime, Webview};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-const GITHUB_REPOSITORY: &str = "appergb/OpenTake";
-const UPDATE_RELEASES_URL: &str = "https://github.com/appergb/OpenTake/releases";
+const GITHUB_REPOSITORY: &str = "sanwu8687/magiclight-ai";
+const UPDATE_RELEASES_URL: &str = "https://github.com/sanwu8687/magiclight-ai/releases";
 const GITHUB_RELEASES_API: &str =
-    "https://api.github.com/repos/appergb/OpenTake/releases?per_page=30";
-const GITHUB_RELEASES_ATOM: &str = "https://github.com/appergb/OpenTake/releases.atom";
+    "https://api.github.com/repos/sanwu8687/magiclight-ai/releases?per_page=30";
+const GITHUB_RELEASES_ATOM: &str = "https://github.com/sanwu8687/magiclight-ai/releases.atom";
 const GITHUB_RELEASES_FEED_ID: &str =
-    "tag:github.com,2008:https://github.com/appergb/OpenTake/releases";
+    "tag:github.com,2008:https://github.com/sanwu8687/magiclight-ai/releases";
 const MAX_RELEASE_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_ATOM_RELEASE_ENTRIES: usize = 100;
 const MAX_UPDATE_MANIFEST_BYTES: usize = 1024 * 1024;
 const MAX_ATTESTATION_BYTES: usize = 64 * 1024;
 const MAX_MINISIGN_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_UPDATE_PACKAGE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const UPDATE_USER_AGENT: &str = "OpenTake-Updater/1.0 (+https://github.com/appergb/OpenTake)";
+const UPDATE_USER_AGENT: &str = "MagicLightAI-Updater/1.0 (+https://github.com/sanwu8687/magiclight-ai)";
 const UPDATE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 const RELEASE_SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 const RELEASE_RETRY_DELAYS: [std::time::Duration; 7] = [
@@ -691,7 +691,7 @@ fn download_asset_name(raw: &str, tag: &str) -> Result<String, String> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err("update package URL is outside the OpenTake release allowlist".to_string());
+        return Err("update package URL is outside the MagicLight AI release allowlist".to_string());
     }
     let prefix = format!("/{GITHUB_REPOSITORY}/releases/download/{tag}/");
     let asset = url
@@ -1845,7 +1845,7 @@ pub async fn install_update<R: Runtime>(
             #[cfg(not(target_os = "windows"))]
             save_current_project(&core).map_err(|error| {
                 format!(
-                    "project save failed after update installation; OpenTake was not restarted: {error}"
+                    "project save failed after update installation; MagicLight AI was not restarted: {error}"
                 )
             })?;
             Ok(())
@@ -1862,7 +1862,7 @@ where
     E: std::fmt::Display,
 {
     open(UPDATE_RELEASES_URL)
-        .map_err(|error| format!("could not open the OpenTake Releases page: {error}"))
+        .map_err(|error| format!("could not open the MagicLight AI Releases page: {error}"))
 }
 
 /// Open the one fixed manual-update recovery page in the user's default browser.
@@ -1914,7 +1914,7 @@ mod tests {
         "published_at": "2026-08-01T00:00:00Z",
         "assets": [{
           "name": "updater-v1.0.0-beta.2.json",
-          "browser_download_url": "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.2/updater-v1.0.0-beta.2.json"
+          "browser_download_url": "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.2/updater-v1.0.0-beta.2.json"
         }]
       },
       {
@@ -1925,7 +1925,7 @@ mod tests {
         "published_at": "2026-08-10T00:00:00Z",
         "assets": [{
           "name": "updater-v1.0.0-beta.4.json",
-          "browser_download_url": "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
+          "browser_download_url": "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
         }]
       },
       {
@@ -1936,26 +1936,26 @@ mod tests {
         "published_at": "2026-08-11T00:00:00Z",
         "assets": [{
           "name": "updater-v9.0.0-beta.1.json",
-          "browser_download_url": "https://github.com/appergb/OpenTake/releases/download/v9.0.0-beta.1/updater-v9.0.0-beta.1.json"
+          "browser_download_url": "https://github.com/sanwu8687/magiclight-ai/releases/download/v9.0.0-beta.1/updater-v9.0.0-beta.1.json"
         }]
       }
     ]"#;
 
     const RELEASES_ATOM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
       <feed xmlns="http://www.w3.org/2005/Atom">
-        <id>tag:github.com,2008:https://github.com/appergb/OpenTake/releases</id>
-        <link type="application/atom+xml" rel="self" href="https://github.com/appergb/OpenTake/releases.atom"/>
+        <id>tag:github.com,2008:https://github.com/sanwu8687/magiclight-ai/releases</id>
+        <link type="application/atom+xml" rel="self" href="https://github.com/sanwu8687/magiclight-ai/releases.atom"/>
         <entry>
           <id>tag:github.com,2008:Repository/1275692189/v1.0.0-beta.2</id>
           <updated>2026-08-01T00:00:00Z</updated>
-          <link rel="alternate" type="text/html" href="https://github.com/appergb/OpenTake/releases/tag/v1.0.0-beta.2"/>
+          <link rel="alternate" type="text/html" href="https://github.com/sanwu8687/magiclight-ai/releases/tag/v1.0.0-beta.2"/>
           <title>OpenTake 1.0.0-beta.2</title>
           <content type="html">ignored release notes</content>
         </entry>
         <entry>
           <id>tag:github.com,2008:Repository/1275692189/v1.0.0-beta.4</id>
           <updated>2026-08-10T00:00:00Z</updated>
-          <link rel="alternate" type="text/html" href="https://github.com/appergb/OpenTake/releases/tag/v1.0.0-beta.4"/>
+          <link rel="alternate" type="text/html" href="https://github.com/sanwu8687/magiclight-ai/releases/tag/v1.0.0-beta.4"/>
           <title>OpenTake 1.0.0-beta.4</title>
           <content type="html">must not be treated as trusted markup</content>
         </entry>
@@ -1986,7 +1986,7 @@ mod tests {
         assert_eq!(release.version, Version::parse("1.0.0-beta.4").unwrap());
         assert_eq!(
             release.manifest_url,
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
         );
         assert_eq!(release.notes.as_deref(), Some("playback fixes"));
     }
@@ -2002,7 +2002,7 @@ mod tests {
         assert_eq!(release.version, Version::parse("1.0.0-beta.4").unwrap());
         assert_eq!(
             release.manifest_url,
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
         );
         assert_eq!(release.notes, None);
         assert_eq!(
@@ -2067,12 +2067,12 @@ mod tests {
     fn atom_feed_rejects_cross_repository_and_credential_bearing_release_links() {
         for malicious in [
             RELEASES_ATOM.replace(
-                "https://github.com/appergb/OpenTake/releases/tag/v1.0.0-beta.4",
+                "https://github.com/sanwu8687/magiclight-ai/releases/tag/v1.0.0-beta.4",
                 "https://github.com/other/OpenTake/releases/tag/v1.0.0-beta.4",
             ),
             RELEASES_ATOM.replace(
-                "https://github.com/appergb/OpenTake/releases/tag/v1.0.0-beta.4",
-                "https://alice:secret@github.com/appergb/OpenTake/releases/tag/v1.0.0-beta.4",
+                "https://github.com/sanwu8687/magiclight-ai/releases/tag/v1.0.0-beta.4",
+                "https://alice:secret@github.com/sanwu8687/magiclight-ai/releases/tag/v1.0.0-beta.4",
             ),
         ] {
             assert!(select_atom_release(
@@ -2088,7 +2088,7 @@ mod tests {
         let rogue = r#"<wrapper>
           <entry>
             <updated>2026-08-11T00:00:00Z</updated>
-            <link rel="alternate" type="text/html" href="https://github.com/appergb/OpenTake/releases/tag/v9.0.0-beta.1"/>
+            <link rel="alternate" type="text/html" href="https://github.com/sanwu8687/magiclight-ai/releases/tag/v9.0.0-beta.1"/>
           </entry>
         </wrapper>"#;
         let before = RELEASES_ATOM.replacen("<feed ", &format!("{rogue}<feed "), 1);
@@ -2187,7 +2187,7 @@ mod tests {
         let request = captured.await.unwrap();
         assert!(request.starts_with("CONNECT github.com:443 HTTP/1.1\r\n"));
         assert!(request.contains(
-            "\r\nuser-agent: OpenTake-Updater/1.0 (+https://github.com/appergb/OpenTake)\r\n"
+            "\r\nuser-agent: MagicLightAI-Updater/1.0 (+https://github.com/sanwu8687/magiclight-ai)\r\n"
         ));
     }
 
@@ -2199,7 +2199,7 @@ mod tests {
 
         let missing = br#"[{
           "tag_name":"v1.0.0-beta.5","draft":false,"prerelease":true,
-          "assets":[{"name":"wrong.json","browser_download_url":"https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.5/wrong.json"}]
+          "assets":[{"name":"wrong.json","browser_download_url":"https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.5/wrong.json"}]
         }]"#;
         assert_eq!(select_release(missing, &current).unwrap(), None);
     }
@@ -2240,7 +2240,7 @@ mod tests {
     fn stable_build_never_moves_to_a_prerelease_channel() {
         let releases = br#"[{
           "tag_name":"v2.0.0-beta.1","draft":false,"prerelease":true,
-          "assets":[{"name":"updater-v2.0.0-beta.1.json","browser_download_url":"https://github.com/appergb/OpenTake/releases/download/v2.0.0-beta.1/updater-v2.0.0-beta.1.json"}]
+          "assets":[{"name":"updater-v2.0.0-beta.1.json","browser_download_url":"https://github.com/sanwu8687/magiclight-ai/releases/download/v2.0.0-beta.1/updater-v2.0.0-beta.1.json"}]
         }]"#;
         assert_eq!(
             select_release(releases, &Version::parse("1.0.0").unwrap()).unwrap(),
@@ -2252,21 +2252,21 @@ mod tests {
     fn update_urls_are_https_and_pinned_to_the_selected_repository_and_tag() {
         assert_eq!(
             manifest_endpoint("v1.0.0-beta.4").unwrap(),
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/updater-v1.0.0-beta.4.json"
         );
         validate_download_url(
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz",
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz",
             "v1.0.0-beta.4",
         )
         .unwrap();
 
         for malicious in [
-            "http://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/payload",
+            "http://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/payload",
             "https://github.com/other/OpenTake/releases/download/v1.0.0-beta.4/payload",
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.5/payload",
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/../payload",
-            "https://github.com@evil.example/appergb/OpenTake/releases/download/v1.0.0-beta.4/payload",
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/payload?next=https://evil.example",
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.5/payload",
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/../payload",
+            "https://github.com@evil.example/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/payload",
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/payload?next=https://evil.example",
         ] {
             assert!(validate_download_url(malicious, "v1.0.0-beta.4").is_err(), "{malicious}");
         }
@@ -2276,7 +2276,7 @@ mod tests {
     #[test]
     fn redirects_are_limited_to_https_github_release_cdn_hosts() {
         for allowed in [
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/file",
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/file",
             "https://objects.githubusercontent.com/github-production-release-asset/file",
             "https://release-assets.githubusercontent.com/github-production-release-asset/file",
         ] {
@@ -2315,7 +2315,7 @@ mod tests {
         let candidate = select_release(RELEASES.as_bytes(), &current)
             .unwrap()
             .unwrap();
-        let package = "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz";
+        let package = "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz";
         validate_checked_update(
             "1.0.0-beta.4",
             package,
@@ -2400,7 +2400,7 @@ mod tests {
 
     #[test]
     fn extended_manifest_requires_exact_attestation_url_and_bounded_signature() {
-        let package = "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz";
+        let package = "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/OpenTake_aarch64.app.tar.gz";
         let raw = serde_json::json!({
             "version": "1.0.0-beta.4",
             "platforms": {
@@ -2424,7 +2424,7 @@ mod tests {
 
         let mut swapped = raw;
         swapped["platforms"]["darwin-aarch64"]["attestationUrl"] =
-            serde_json::json!("https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/other.attestation.json");
+            serde_json::json!("https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/other.attestation.json");
         assert!(manifest_attestation_descriptor(
             &swapped,
             "darwin-aarch64",
@@ -2454,8 +2454,8 @@ mod tests {
     #[test]
     fn windows_manifest_rejects_generic_and_cross_installer_package_bindings() {
         let msi =
-            "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/OpenTake_x64.msi";
-        let nsis = "https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.4/OpenTake_x64-setup.exe";
+            "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/OpenTake_x64.msi";
+        let nsis = "https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.4/OpenTake_x64-setup.exe";
         let raw = serde_json::json!({
             "version": "1.0.0-beta.4",
             "platforms": {
@@ -2528,7 +2528,7 @@ mod tests {
 
         assert_eq!(
             open_update_releases_with(|_| Err::<(), _>("no default browser")).unwrap_err(),
-            "could not open the OpenTake Releases page: no default browser"
+            "could not open the MagicLight AI Releases page: no default browser"
         );
     }
 

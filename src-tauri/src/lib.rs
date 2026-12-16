@@ -38,6 +38,7 @@ mod safe_asset_protocol;
 mod samples;
 mod search;
 mod secret;
+mod sidecar;
 mod storage;
 pub mod telemetry;
 mod transcribe;
@@ -132,17 +133,22 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Background-run: don't quit. The actual hide waits for the
-                // bounded off-thread composite-cover save, so CloseRequested
-                // has parity with explicit Save without blocking the UI event
-                // thread on ffmpeg/GPU/bundle I/O.
                 api.prevent_close();
                 let window = window.clone();
                 let app = window.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = commands::save_current_project_with_composite_cover(app).await;
-                    let _ = window.hide();
-                    let _ = window.app_handle().emit("go_home", ());
+                    let _ = commands::save_current_project_with_composite_cover(app.clone()).await;
+                    #[cfg(target_os = "macos")]
+                    {
+                        let _ = window.hide();
+                        let _ = app.emit("go_home", ());
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = window;
+                        sidecar::shutdown_on_exit(&app);
+                        app.exit(0);
+                    }
                 });
             }
         })
@@ -153,6 +159,13 @@ pub fn run() {
             let _ = app
                 .handle()
                 .set_activation_policy(tauri::ActivationPolicy::Regular);
+
+            #[cfg(target_os = "windows")]
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_decorations(false);
+                let _ = win.set_shadow(true);
+                let _ = win.set_theme(Some(tauri::Theme::Dark));
+            }
 
             // The one authoritative editing session, shared with every command.
             let mut core = AppCore::new();
@@ -340,6 +353,8 @@ pub fn run() {
             app.manage(account::AccountState::default());
             app.manage(install_admission);
             app.manage(updater::UpdateCoordinator::default());
+            app.manage(sidecar::SidecarState::default());
+            sidecar::spawn_if_needed(app.handle());
 
             // Streaming playback (#53): start the loopback MJPEG transport on the
             // Tauri async runtime (mirrors the MCP server spawn) and register the
@@ -504,6 +519,7 @@ pub fn run() {
         .run(|_app, _event| {
             if matches!(&_event, RunEvent::Exit) {
                 external_mcp::shutdown_on_exit(_app);
+                sidecar::shutdown_on_exit(_app);
             }
             // A user-driven Quit must not interrupt bundle replacement. The
             // updater's own restart has a programmatic exit code and remains

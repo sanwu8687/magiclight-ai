@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { Suspense, lazy, useEffect, useRef } from "react";
 import { TitleBar } from "./components/shell/TitleBar";
 import { ApplicationMenuBridge } from "./components/shell/ViewMenu";
 import { ExportDialog } from "./components/shell/ExportDialog";
@@ -11,6 +11,16 @@ import { SettingsView } from "./components/settings/SettingsView";
 import { UpdateCenter } from "./components/settings/UpdateDialog";
 import { LibraryView } from "./components/media/LibraryView";
 import { MotionStudio } from "./components/motion/MotionStudio";
+import { StudioApp } from "./studio/StudioApp";
+import { StudioTimelineShell } from "./studio/components/StudioTimelineBar";
+
+const MagicLightSettingsModal = lazy(() =>
+  import("./studio/components/MagicLightSettingsModal").then((m) => ({ default: m.MagicLightSettingsModal })),
+);
+const ReworkTicketModal = lazy(() =>
+  import("./studio/components/ReworkTicketModal").then((m) => ({ default: m.ReworkTicketModal })),
+);
+import { useStudioStore } from "./studio/store/useStudioStore";
 import { useKeyboardShortcuts } from "./hooks/useKeyboardShortcuts";
 import { useTimelinePlaybackEngine } from "./components/preview/previewEngine";
 import { useAutosave } from "./hooks/useAutosave";
@@ -68,12 +78,27 @@ function Toast() {
   );
 }
 
-const PRIMARY_VIEWS = ["home", "library", "editor", "motion"] as const;
+const PRIMARY_VIEWS = ["home", "library", "editor", "motion", "studio"] as const;
 type PrimaryView = (typeof PRIMARY_VIEWS)[number];
 
 function PrimaryViewContent({ view }: { view: PrimaryView }) {
+  const studioShellActive = useStudioStore((s) => s.studioShellActive);
+  if (studioShellActive) {
+    if (view === "editor") {
+      return (
+        <>
+          <StudioTimelineShell />
+          <div style={{ flex: 1, minHeight: 0 }}>
+            <EditorSplit />
+          </div>
+        </>
+      );
+    }
+    return <StudioApp />;
+  }
   if (view === "home") return <HomeView />;
   if (view === "library") return <LibraryView />;
+  if (view === "studio") return <StudioApp />;
   if (view === "motion") {
     return (
       <>
@@ -105,8 +130,9 @@ export default function App() {
 
   const view = useEditorUiStore((s) => s.view);
   const settingsOpen = useEditorUiStore((s) => s.settingsOpen);
+  const studioShellActive = useStudioStore((s) => s.studioShellActive);
   const activePrimaryView: PrimaryView =
-    view === "home" || view === "library" || view === "motion" ? view : "editor";
+    view === "home" || view === "library" || view === "motion" || view === "studio" ? view : "editor";
   const mountedPrimaryViews = useRef(new Set<PrimaryView>());
   mountedPrimaryViews.current.add(activePrimaryView);
 
@@ -195,8 +221,17 @@ export default function App() {
         onGoHome(() => {
           if (disposed) return;
           const ui = useEditorUiStore.getState();
-          if (ui.view === "home") stopHiddenPlayback();
-          else ui.setView("home");
+          const studio = useStudioStore.getState();
+          if (studio.studioShellActive) {
+            if (ui.view === "studio") stopHiddenPlayback();
+            else {
+              studio.setStudioPage("hub");
+              ui.setView("studio");
+            }
+          } else {
+            if (ui.view === "home") stopHiddenPlayback();
+            else ui.setView("home");
+          }
         }),
       (registeredUnlisten) => {
         unlisten?.();
@@ -264,14 +299,19 @@ export default function App() {
                 overflow: "hidden",
               }}
             >
-              <PrimaryViewContent view={candidate} />
+              <Suspense fallback={null}>
+                <PrimaryViewContent view={candidate} />
+              </Suspense>
             </div>
           );
         },
       )}
-      {settingsOpen && <SettingsView />}
+      <Suspense fallback={null}>
+        {settingsOpen && (studioShellActive ? <MagicLightSettingsModal /> : <SettingsView />)}
+        {studioShellActive && <ReworkTicketModal />}
+        <ExportDialog />
+      </Suspense>
       <UpdateCenter />
-      <ExportDialog />
       <SaveAsProgress />
       <ProjectSettingsMismatchDialog />
       <Toast />

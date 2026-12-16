@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import {
   Bot,
+  Clapperboard,
   Copy,
   Download,
   ExternalLink,
@@ -49,6 +50,7 @@ import { AccountPane } from "./AccountPane";
 import { ExternalMcpPane } from "./ExternalMcpPane";
 import { StoragePane } from "./StoragePane";
 import { UpdateSettingsControl } from "./UpdateDialog";
+import { StudioSettingsPane } from "../../studio/components/StudioSettingsPane";
 
 const settingsPanelStyle: CSSProperties = {
   width: "min(960px, 100%)",
@@ -79,6 +81,7 @@ const settingsControlStyle: CSSProperties = {
 };
 
 const SETTINGS_PANES: Array<{ id: SettingsPaneId; icon: typeof SettingsIcon; labelKey: string }> = [
+  { id: "studio", icon: Clapperboard, labelKey: "settings.section.studio" },
   { id: "general", icon: SettingsIcon, labelKey: "settings.section.general" },
   { id: "appearance", icon: Palette, labelKey: "settings.section.appearance" },
   { id: "import", icon: Download, labelKey: "settings.section.import" },
@@ -331,6 +334,8 @@ function renderActivePane(
   onMcpReceiptOperationPendingChange: (pending: boolean) => void,
 ) {
   switch (activePane) {
+    case "studio":
+      return <StudioSettingsPane />;
     case "general":
       return <GeneralPane />;
     case "appearance":

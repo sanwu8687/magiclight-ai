@@ -1,0 +1,109 @@
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Manager};
+
+const SIDECAR_PORT: u16 = 17890;
+
+#[derive(Default)]
+pub struct SidecarState {
+    child: Mutex<Option<Child>>,
+}
+
+fn is_port_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
+fn find_sidecar_script(app: &AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.join("sidecar").join("dist").join("server.mjs"));
+        candidates.push(res_dir.join("_up_").join("sidecar").join("dist").join("server.mjs"));
+        candidates.push(res_dir.join("dist").join("server.mjs"));
+    }
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("sidecar").join("dist").join("server.mjs"));
+            // Handle dev build under src-tauri/target/{debug,release}
+            let mut cur = exe_dir.to_path_buf();
+            for _ in 0..5 {
+                candidates.push(cur.join("sidecar").join("dist").join("server.mjs"));
+                match cur.parent() {
+                    Some(p) => cur = p.to_path_buf(),
+                    None => break,
+                }
+            }
+        }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("sidecar").join("dist").join("server.mjs"));
+        if let Some(parent) = cwd.parent() {
+            candidates.push(parent.join("sidecar").join("dist").join("server.mjs"));
+        }
+    }
+
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+pub fn spawn_if_needed(app: &AppHandle) {
+    if is_port_listening(SIDECAR_PORT) {
+        return;
+    }
+
+    let Some(script_path) = find_sidecar_script(app) else {
+        eprintln!("[MagicLight Sidecar] dist/server.mjs not found; skipping auto-spawn");
+        return;
+    };
+
+    // Working directory is sidecar/ when script is <...>/sidecar/dist/server.mjs
+    let work_dir = script_path
+        .parent()
+        .and_then(|d| d.parent())
+        .map(|d| d.to_path_buf())
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+    let mut cmd = Command::new("node");
+    cmd.arg(&script_path)
+        .current_dir(&work_dir)
+        .env("PORT", SIDECAR_PORT.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    match cmd.spawn() {
+        Ok(child) => {
+            if let Some(state) = app.try_state::<SidecarState>() {
+                if let Ok(mut guard) = state.child.lock() {
+                    *guard = Some(child);
+                }
+            }
+        }
+        Err(err) => {
+            eprintln!("[MagicLight Sidecar] failed to start node {}: {}", script_path.display(), err);
+        }
+    }
+}
+
+pub fn shutdown_on_exit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<SidecarState>() {
+        if let Ok(mut guard) = state.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+    }
+}

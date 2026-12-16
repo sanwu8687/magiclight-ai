@@ -17,7 +17,7 @@ export type Dict = Record<string, string>;
 
 const zh: Dict = {
   // App / product
-  "app.name": "OpenTake",
+  "app.name": "魔光 AI",
   "app.tagline": "为 AI 打造的视频编辑器。生成与剪辑,一处搞定。",
 
   // Project schema compatibility
@@ -164,7 +164,7 @@ const zh: Dict = {
   "export.bundle.description": "打包本项目及其全部素材，便于在任意电脑上打开。",
   "export.bundle.run": "导出项目包",
   "export.bundle.saveDialog": "导出项目包",
-  "export.bundle.saveFilter": "OpenTake 项目包",
+  "export.bundle.saveFilter": "魔光 AI 项目包",
   "export.bundle.done": "已导出项目包 · 收集 {collected} 项素材 · {size}",
   "export.bundle.doneNoMedia": "已导出项目包",
   "export.bundle.missing": "已导出，但有 {count} 项素材缺失、未能包含。",
@@ -191,9 +191,9 @@ const zh: Dict = {
   "layout.panel.timeline": "时间线面板",
   "layout.resizePanels": "调整面板大小",
   "layout.positionPixels": "{value} 像素",
-  "menu.about": "关于 OpenTake",
+  "menu.about": "关于魔光 AI",
   "menu.checkUpdates": "检查更新…",
-  "menu.quit": "退出 OpenTake",
+  "menu.quit": "退出魔光 AI",
   "menu.file": "文件",
   "menu.new": "新建",
   "menu.open": "打开…",
@@ -216,15 +216,15 @@ const zh: Dict = {
   "menu.tutorial": "教程（Beta 暂不可用）",
   "menu.shortcuts": "键盘快捷键",
   "menu.feedback": "发送反馈…（Beta 暂不可用）",
-  "menu.installFailed": "无法安装应用菜单，请重启 OpenTake",
+  "menu.installFailed": "无法安装应用菜单，请重启魔光 AI",
 
   // Signed application updates
-  "update.title": "OpenTake 更新",
+  "update.title": "魔光 AI 更新",
   "update.check": "检查更新",
   "update.checking": "正在检查更新…",
   "update.available": "发现新版本",
-  "update.availableBody": "安装前将下载并验证 OpenTake 官方签名包。",
-  "update.upToDate": "OpenTake 已是最新版本",
+  "update.availableBody": "安装前将下载并验证魔光 AI 官方签名包。",
+  "update.upToDate": "魔光 AI 已是最新版本",
   "update.error": "无法完成更新",
   "update.version": "版本",
   "update.install": "安装并重启",
@@ -233,9 +233,9 @@ const zh: Dict = {
   "update.restarting": "安装完成，正在重启…",
   "update.close": "关闭",
   "update.releases": "前往 GitHub Releases 手动下载",
-  "update.releasesOpenFailed": "无法打开浏览器，请手动访问 OpenTake 的 GitHub Releases 页面。",
+  "update.releasesOpenFailed": "无法打开浏览器，请手动访问魔光 AI 的 GitHub Releases 页面。",
   "update.progress": "更新下载进度",
-  "update.aboutStatus": "自动检查 GitHub 上的 OpenTake 新版本",
+  "update.aboutStatus": "自动检查 GitHub 上的魔光 AI 新版本",
 
   // Save As 进度 toast（SaveAsProgress）
   "saveAs.cancelling": "正在取消…",
@@ -926,7 +926,7 @@ const zh: Dict = {
   "agent.toolResultUnavailable": "无法安全显示此工具结果",
 
   // Home
-  "home.welcome": "欢迎使用 OpenTake",
+  "home.welcome": "欢迎使用魔光 AI",
   "home.newProject": "新建项目",
   "home.openProject": "打开项目",
   "home.settings": "设置",
@@ -979,7 +979,7 @@ const zh: Dict = {
   "settings.byokDelete": "删除密钥",
   "settings.byokSaveFailed": "保存失败：{error}",
   "settings.codexDesc":
-    "使用官方 Codex CLI 的 ChatGPT 登录直接驱动 OpenTake Agent。OpenTake 不读取、不复制也不保存你的 ChatGPT 凭据。",
+    "使用官方 Codex CLI 的 ChatGPT 登录直接驱动魔光 AI Agent。魔光 AI 不读取、不复制也不保存你的 ChatGPT 凭据。",
   "settings.codexChecking": "正在检查官方 Codex 登录状态…",
   "settings.codexUnavailable": "未找到官方 Codex CLI。请先安装 Codex。",
   "settings.codexWaiting": "请在浏览器中完成 ChatGPT 登录…",
@@ -991,9 +991,10 @@ const zh: Dict = {
   "settings.codexActionFailed": "Codex 操作失败：{error}",
   "settings.aboutVersion": "版本",
   "settings.aboutLicense": "许可",
-  "settings.aboutDesc": "OpenTake 是 Palmier Pro 的开源跨平台分支。",
+  "settings.aboutDesc": "魔光 AI（MagicLight AI）是由 AI 驱动的短剧全流程制片与智能剪辑工作台。",
 
   // Settings panes (sidebar labels)
+  "settings.section.studio": "魔光工作流",
   "settings.section.mcp": "MCP 说明",
   "settings.section.storage": "存储",
   "settings.section.notifications": "通知",
@@ -1104,7 +1105,7 @@ const zh: Dict = {
 
   // Privacy pane
   "settings.privacyTelemetry": "发送匿名使用统计",
-  "settings.privacyTelemetryDesc": "帮助我们改进 OpenTake。不会发送任何项目内容。",
+  "settings.privacyTelemetryDesc": "帮助我们改进魔光 AI。不会发送任何项目内容。",
   "settings.privacyCrash": "发送崩溃报告",
   "settings.privacyCrashDesc": "应用崩溃时自动发送报告。",
 
@@ -1118,7 +1119,7 @@ const zh: Dict = {
 
   // Optional account backend
   "account.disclaimer":
-    "OpenTake 没有官方后端。此功能仅用于连接您自部署的服务；不登录不影响本地编辑、导出、AI 或 MCP 功能。",
+    "魔光 AI 没有官方后端。此功能仅用于连接您自部署的服务；不登录不影响本地编辑、导出、AI 或 MCP 功能。",
   "account.backendUrl": "后端地址",
   "account.backendUrlDesc":
     "自部署服务的根地址。远端服务必须使用 HTTPS；本机开发可使用 localhost 或回环 IP 的 HTTP。",
@@ -1165,7 +1166,7 @@ const zh: Dict = {
   "home.sampleFailed": "无法打开示例项目：{error}",
   "home.tutorialStarted": "教程项目已打开。按照时间线中的示例开始编辑。",
   "home.newInVersion": "v{version} 新功能",
-  "home.welcomeOverlayTitle": "欢迎使用 OpenTake",
+  "home.welcomeOverlayTitle": "欢迎使用魔光 AI",
   "home.welcomeOverlayBody": "点击「新建」开始你的第一个项目。",
   "home.welcomeOverlayStart": "开始",
   "home.updateOverlayBody": "AI 编辑、音乐工作流与交叉溶解转场现已接入可撤销的工程编辑链路。",
@@ -1217,7 +1218,7 @@ const zh: Dict = {
 };
 
 const en: Dict = {
-  "app.name": "OpenTake",
+  "app.name": "MagicLight AI",
   "app.tagline": "A video editor built for AI. Generate and edit, all in one place.",
 
   "compatibility.title": "Compatibility read-only mode",
@@ -1362,7 +1363,7 @@ const en: Dict = {
     "Bundles this project with all its media so it opens on any machine.",
   "export.bundle.run": "Export Bundle",
   "export.bundle.saveDialog": "Export Project Bundle",
-  "export.bundle.saveFilter": "OpenTake Bundle",
+  "export.bundle.saveFilter": "MagicLight AI Bundle",
   "export.bundle.done": "Bundle exported · {collected} media collected · {size}",
   "export.bundle.doneNoMedia": "Bundle exported",
   "export.bundle.missing": "Exported, but {count} media file(s) were missing and couldn't be included.",
@@ -1388,9 +1389,9 @@ const en: Dict = {
   "layout.panel.timeline": "Timeline panel",
   "layout.resizePanels": "Resize panels",
   "layout.positionPixels": "{value} pixels",
-  "menu.about": "About OpenTake",
+  "menu.about": "About MagicLight AI",
   "menu.checkUpdates": "Check for Updates…",
-  "menu.quit": "Quit OpenTake",
+  "menu.quit": "Quit MagicLight AI",
   "menu.file": "File",
   "menu.new": "New",
   "menu.open": "Open…",
@@ -1413,15 +1414,15 @@ const en: Dict = {
   "menu.tutorial": "Tutorial (Unavailable in Beta)",
   "menu.shortcuts": "Keyboard Shortcuts",
   "menu.feedback": "Send Feedback… (Unavailable in Beta)",
-  "menu.installFailed": "Could not install the application menu. Restart OpenTake.",
+  "menu.installFailed": "Could not install the application menu. Restart MagicLight AI.",
 
   // Signed application updates
-  "update.title": "OpenTake Update",
+  "update.title": "MagicLight AI Update",
   "update.check": "Check for Updates",
   "update.checking": "Checking for updates…",
   "update.available": "A New Version Is Available",
-  "update.availableBody": "OpenTake will download and verify the officially signed package before installation.",
-  "update.upToDate": "OpenTake is up to date",
+  "update.availableBody": "MagicLight AI will download and verify the officially signed package before installation.",
+  "update.upToDate": "MagicLight AI is up to date",
   "update.error": "Update Could Not Be Completed",
   "update.version": "Version",
   "update.install": "Install and Restart",
@@ -1430,9 +1431,9 @@ const en: Dict = {
   "update.restarting": "Installed. Restarting…",
   "update.close": "Close",
   "update.releases": "Download manually from GitHub Releases",
-  "update.releasesOpenFailed": "Could not open your browser. Visit OpenTake's GitHub Releases page manually.",
+  "update.releasesOpenFailed": "Could not open your browser. Visit MagicLight AI's GitHub Releases page manually.",
   "update.progress": "Update download progress",
-  "update.aboutStatus": "Automatically checks GitHub for new OpenTake versions",
+  "update.aboutStatus": "Automatically checks GitHub for new MagicLight AI versions",
 
   // Save As progress toast (SaveAsProgress)
   "saveAs.cancelling": "Cancelling…",
@@ -2114,7 +2115,7 @@ const en: Dict = {
   "agent.toolImageUnavailable": "This image cannot be displayed safely",
   "agent.toolResultUnavailable": "This tool result cannot be displayed safely",
 
-  "home.welcome": "Welcome to OpenTake",
+  "home.welcome": "Welcome to MagicLight AI",
   "home.newProject": "New Project",
   "home.openProject": "Open Project",
   "home.settings": "Settings",
@@ -2166,7 +2167,7 @@ const en: Dict = {
   "settings.byokDelete": "Remove key",
   "settings.byokSaveFailed": "Save failed: {error}",
   "settings.codexDesc":
-    "Use the official Codex CLI's ChatGPT sign-in to power the OpenTake Agent. OpenTake never reads, copies, or stores your ChatGPT credentials.",
+    "Use the official Codex CLI's ChatGPT sign-in to power the MagicLight AI Agent. MagicLight AI never reads, copies, or stores your ChatGPT credentials.",
   "settings.codexChecking": "Checking the official Codex login…",
   "settings.codexUnavailable": "Official Codex CLI was not found. Install Codex first.",
   "settings.codexWaiting": "Complete the ChatGPT sign-in in your browser…",
@@ -2178,9 +2179,10 @@ const en: Dict = {
   "settings.codexActionFailed": "Codex action failed: {error}",
   "settings.aboutVersion": "Version",
   "settings.aboutLicense": "License",
-  "settings.aboutDesc": "OpenTake is the open-source, cross-platform fork of Palmier Pro.",
+  "settings.aboutDesc": "MagicLight AI (魔光 AI) is an AI-native short-drama production and intelligent editing studio.",
 
   // Settings panes (sidebar labels)
+  "settings.section.studio": "MagicLight Studio",
   "settings.section.mcp": "MCP Instructions",
   "settings.section.storage": "Storage",
   "settings.section.notifications": "Notifications",
@@ -2291,7 +2293,7 @@ const en: Dict = {
 
   // Privacy pane
   "settings.privacyTelemetry": "Anonymous usage telemetry",
-  "settings.privacyTelemetryDesc": "Help us improve OpenTake. No project content is ever sent.",
+  "settings.privacyTelemetryDesc": "Help us improve MagicLight AI. No project content is ever sent.",
   "settings.privacyCrash": "Crash reports",
   "settings.privacyCrashDesc": "Automatically send reports when the app crashes.",
 
@@ -2305,7 +2307,7 @@ const en: Dict = {
 
   // Optional account backend
   "account.disclaimer":
-    "OpenTake has no official backend. This connects only to your self-hosted service; signing in is not required for local editing, export, AI, or MCP features.",
+    "MagicLight AI has no official backend. This connects only to your self-hosted service; signing in is not required for local editing, export, AI, or MCP features.",
   "account.backendUrl": "Backend URL",
   "account.backendUrlDesc":
     "Root origin of your self-hosted service. Remote services must use HTTPS; local development may use HTTP on localhost or a loopback IP.",
@@ -2352,7 +2354,7 @@ const en: Dict = {
   "home.sampleFailed": "Could not open the sample project: {error}",
   "home.tutorialStarted": "Tutorial project opened. Follow the examples in the timeline to begin editing.",
   "home.newInVersion": "New in v{version}",
-  "home.welcomeOverlayTitle": "Welcome to OpenTake",
+  "home.welcomeOverlayTitle": "Welcome to MagicLight AI",
   "home.welcomeOverlayBody": "Click \"New Project\" to start your first project.",
   "home.welcomeOverlayStart": "Get started",
   "home.updateOverlayBody": "AI Edit, music workflows, and cross-dissolve transitions now use the undoable project editing pipeline.",

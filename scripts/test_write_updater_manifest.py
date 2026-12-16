@@ -80,7 +80,7 @@ class UpdaterManifestTests(unittest.TestCase):
     ) -> None:
         value = {
             "schemaVersion": 1,
-            "repository": "appergb/OpenTake",
+            "repository": "sanwu8687/magiclight-ai",
             "tag": "v1.0.0-beta.3",
             "version": "1.0.0-beta.3",
             "sourceSha": SOURCE_SHA,
@@ -123,7 +123,7 @@ class UpdaterManifestTests(unittest.TestCase):
 
     def write(self):
         return self.generator().write_manifest(
-            repository="appergb/OpenTake",
+            repository="sanwu8687/magiclight-ai",
             tag="v1.0.0-beta.3",
             version="1.0.0-beta.3",
             source_sha=SOURCE_SHA,
@@ -140,26 +140,26 @@ class UpdaterManifestTests(unittest.TestCase):
                     "darwin-aarch64": {
                         "attestationSignature": "mac-attestation-signature",
                         "attestationUrl": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/"
                             "OpenTake.app.tar.gz.attestation.json"
                         ),
                         "signature": "mac-signature",
                         "url": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/OpenTake.app.tar.gz"
                         ),
                     },
                     "windows-x86_64-msi": {
                         "attestationSignature": "windows-msi-attestation-signature",
                         "attestationUrl": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/"
                             "OpenTake_1.0.0-beta.3_x64.msi.attestation.json"
                         ),
                         "signature": "windows-msi-signature",
                         "url": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/"
                             "OpenTake_1.0.0-beta.3_x64.msi"
                         ),
@@ -167,13 +167,13 @@ class UpdaterManifestTests(unittest.TestCase):
                     "windows-x86_64-nsis": {
                         "attestationSignature": "windows-nsis-attestation-signature",
                         "attestationUrl": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/"
                             "OpenTake_1.0.0-beta.3_x64-setup.exe.attestation.json"
                         ),
                         "signature": "windows-nsis-signature",
                         "url": (
-                            "https://github.com/appergb/OpenTake/releases/download/"
+                            "https://github.com/sanwu8687/magiclight-ai/releases/download/"
                             "v1.0.0-beta.3/"
                             "OpenTake_1.0.0-beta.3_x64-setup.exe"
                         ),
@@ -195,17 +195,17 @@ class UpdaterManifestTests(unittest.TestCase):
                 output=self.output,
             )
 
-    def test_rejects_tag_version_mismatch_and_non_beta_version(self) -> None:
+    def test_rejects_tag_version_mismatch(self) -> None:
         generator = self.generator()
         for tag, version in (
             ("v1.0.0-beta.2", "1.0.0-beta.3"),
-            ("v1.0.0", "1.0.0"),
+            ("1.0.0", "1.0.0"),
             ("main", "1.0.0-beta.3"),
         ):
             with self.subTest(tag=tag, version=version):
                 with self.assertRaisesRegex(generator.ManifestError, "tag|prerelease"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag=tag,
                         version=version,
                         source_sha=SOURCE_SHA,
@@ -217,7 +217,7 @@ class UpdaterManifestTests(unittest.TestCase):
         generator = self.generator()
         with self.assertRaisesRegex(generator.ManifestError, "version|metadata"):
             generator.write_manifest(
-                repository="appergb/OpenTake",
+                repository="sanwu8687/magiclight-ai",
                 tag="v1.0.0-beta.3+hotfix.1",
                 version="1.0.0-beta.3+hotfix.1",
                 source_sha=SOURCE_SHA,
@@ -241,7 +241,7 @@ class UpdaterManifestTests(unittest.TestCase):
             with self.subTest(platforms=sorted(artifacts)):
                 with self.assertRaisesRegex(generator.ManifestError, "platform"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -270,7 +270,7 @@ class UpdaterManifestTests(unittest.TestCase):
             with self.subTest(platform=platform):
                 with self.assertRaisesRegex(generator.ManifestError, "artifact"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -297,7 +297,7 @@ class UpdaterManifestTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(generator.ManifestError, "filename|URL"):
             generator.write_manifest(
-                repository="appergb/OpenTake",
+                repository="sanwu8687/magiclight-ai",
                 tag="v1.0.0-beta.3",
                 version="1.0.0-beta.3",
                 source_sha=SOURCE_SHA,
@@ -322,7 +322,7 @@ class UpdaterManifestTests(unittest.TestCase):
             with self.subTest(signature=signature.name):
                 with self.assertRaisesRegex(generator.ManifestError, "signature"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -335,23 +335,23 @@ class UpdaterManifestTests(unittest.TestCase):
         manifest = self.write()
         mutations = (
             ("http URL", lambda value: value["platforms"]["darwin-aarch64"].update(
-                url="http://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.3/OpenTake.app.tar.gz"
+                url="http://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.3/OpenTake.app.tar.gz"
             )),
             ("wrong repository", lambda value: value["platforms"]["darwin-aarch64"].update(
                 url="https://github.com/attacker/OpenTake/releases/download/v1.0.0-beta.3/OpenTake.app.tar.gz"
             )),
             ("wrong tag", lambda value: value["platforms"]["darwin-aarch64"].update(
-                url="https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.2/OpenTake.app.tar.gz"
+                url="https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.2/OpenTake.app.tar.gz"
             )),
             ("wrong asset", lambda value: value["platforms"]["darwin-aarch64"].update(
-                url="https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.3/other.app.tar.gz"
+                url="https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.3/other.app.tar.gz"
             )),
             ("wrong version", lambda value: value.update(version="1.0.0-beta.2")),
             ("forged signature", lambda value: value["platforms"]["darwin-aarch64"].update(
                 signature="forged"
             )),
             ("wrong attestation URL", lambda value: value["platforms"]["darwin-aarch64"].update(
-                attestationUrl="https://github.com/appergb/OpenTake/releases/download/v1.0.0-beta.3/forged.attestation.json"
+                attestationUrl="https://github.com/sanwu8687/magiclight-ai/releases/download/v1.0.0-beta.3/forged.attestation.json"
             )),
             ("forged attestation signature", lambda value: value["platforms"]["darwin-aarch64"].update(
                 attestationSignature="forged"
@@ -366,7 +366,7 @@ class UpdaterManifestTests(unittest.TestCase):
                 ):
                     generator.validate_manifest(
                         value,
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -386,7 +386,7 @@ class UpdaterManifestTests(unittest.TestCase):
             with self.assertRaisesRegex(generator.ManifestError, "platform"):
                 generator.validate_manifest(
                     value,
-                    repository="appergb/OpenTake",
+                    repository="sanwu8687/magiclight-ai",
                     tag="v1.0.0-beta.3",
                     version="1.0.0-beta.3",
                     source_sha=SOURCE_SHA,
@@ -418,7 +418,7 @@ class UpdaterManifestTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(generator.ManifestError, "attestation"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,
@@ -447,7 +447,7 @@ class UpdaterManifestTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(generator.ManifestError, "signature"):
                     generator.write_manifest(
-                        repository="appergb/OpenTake",
+                        repository="sanwu8687/magiclight-ai",
                         tag="v1.0.0-beta.3",
                         version="1.0.0-beta.3",
                         source_sha=SOURCE_SHA,

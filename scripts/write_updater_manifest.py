@@ -14,7 +14,7 @@ from typing import Mapping
 from urllib.parse import quote
 
 
-EXPECTED_REPOSITORY = "appergb/OpenTake"
+EXPECTED_REPOSITORY = "sanwu8687/magiclight-ai"
 EXPECTED_PLATFORMS = frozenset(
     {"darwin-aarch64", "windows-x86_64-msi", "windows-x86_64-nsis"}
 )
@@ -35,7 +35,7 @@ _NUMERIC = r"(?:0|[1-9][0-9]*)"
 _IDENTIFIER = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _SEMVER_RE = re.compile(
     rf"^{_NUMERIC}\.{_NUMERIC}\.{_NUMERIC}"
-    rf"(?:-{_IDENTIFIER}(?:\.{_IDENTIFIER})*)$"
+    rf"(?:-{_IDENTIFIER}(?:\.{_IDENTIFIER})*)?$"
 )
 _SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_ASSET_NAME_RE = re.compile(r"^[0-9A-Za-z._-]+$")
@@ -147,13 +147,18 @@ def _validate_artifacts(
     tag: str,
     version: str,
     source_sha: str,
+    allow_partial: bool = False,
 ) -> dict[str, tuple[Path, str, Path, str]]:
-    if set(artifacts) != EXPECTED_PLATFORMS:
+    if not artifacts or not set(artifacts).issubset(EXPECTED_PLATFORMS):
+        raise ManifestError(
+            f"updater platforms must be within {sorted(EXPECTED_PLATFORMS)}"
+        )
+    if not allow_partial and set(artifacts) != EXPECTED_PLATFORMS:
         raise ManifestError(
             f"updater platforms must be exactly {sorted(EXPECTED_PLATFORMS)}"
         )
     validated: dict[str, tuple[Path, str, Path, str]] = {}
-    for platform in sorted(EXPECTED_PLATFORMS):
+    for platform in sorted(artifacts):
         artifact, signature, attestation, attestation_signature = artifacts[platform]
         artifact = Path(artifact)
         signature = Path(signature)
@@ -207,6 +212,7 @@ def build_manifest(
     version: str,
     source_sha: str,
     artifacts: Mapping[str, tuple[Path, Path, Path, Path]],
+    allow_partial: bool = False,
 ) -> dict[str, object]:
     _validate_release_identity(repository, tag, version, source_sha)
     validated = _validate_artifacts(
@@ -215,6 +221,7 @@ def build_manifest(
         tag=tag,
         version=version,
         source_sha=source_sha,
+        allow_partial=allow_partial,
     )
     return {
         "version": version,
@@ -243,6 +250,7 @@ def validate_manifest(
     version: str,
     source_sha: str,
     artifacts: Mapping[str, tuple[Path, Path, Path, Path]],
+    allow_partial: bool = False,
 ) -> None:
     expected = build_manifest(
         repository=repository,
@@ -250,15 +258,17 @@ def validate_manifest(
         version=version,
         source_sha=source_sha,
         artifacts=artifacts,
+        allow_partial=allow_partial,
     )
     if not isinstance(manifest, dict):
         raise ManifestError("updater manifest must be a JSON object")
     if manifest.get("version") != version:
         raise ManifestError("updater manifest version does not match its tag")
     platforms = manifest.get("platforms")
-    if not isinstance(platforms, dict) or set(platforms) != EXPECTED_PLATFORMS:
+    expected_platform_keys = set(artifacts) if allow_partial else EXPECTED_PLATFORMS
+    if not isinstance(platforms, dict) or set(platforms) != expected_platform_keys:
         raise ManifestError("updater manifest platform set is not exact")
-    for platform in sorted(EXPECTED_PLATFORMS):
+    for platform in sorted(expected_platform_keys):
         entry = platforms.get(platform)
         expected_entry = expected["platforms"][platform]  # type: ignore[index]
         if not isinstance(entry, dict):
@@ -293,6 +303,7 @@ def write_manifest(
     source_sha: str,
     artifacts: Mapping[str, tuple[Path, Path, Path, Path]],
     output: Path,
+    allow_partial: bool = False,
 ) -> dict[str, object]:
     output = Path(output)
     _validate_release_identity(repository, tag, version, source_sha)
@@ -304,6 +315,7 @@ def write_manifest(
         version=version,
         source_sha=source_sha,
         artifacts=artifacts,
+        allow_partial=allow_partial,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -331,6 +343,7 @@ def write_manifest(
         version=version,
         source_sha=source_sha,
         artifacts=artifacts,
+        allow_partial=allow_partial,
     )
     return written
 
@@ -341,46 +354,61 @@ def main() -> None:
     parser.add_argument("--tag", required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--source-sha", required=True)
-    parser.add_argument("--darwin-artifact", type=Path, required=True)
-    parser.add_argument("--darwin-signature", type=Path, required=True)
-    parser.add_argument("--darwin-attestation", type=Path, required=True)
-    parser.add_argument("--darwin-attestation-signature", type=Path, required=True)
-    parser.add_argument("--windows-msi-artifact", type=Path, required=True)
-    parser.add_argument("--windows-msi-signature", type=Path, required=True)
-    parser.add_argument("--windows-msi-attestation", type=Path, required=True)
-    parser.add_argument("--windows-msi-attestation-signature", type=Path, required=True)
+    parser.add_argument("--allow-partial", action="store_true")
+    parser.add_argument("--darwin-artifact", type=Path)
+    parser.add_argument("--darwin-signature", type=Path)
+    parser.add_argument("--darwin-attestation", type=Path)
+    parser.add_argument("--darwin-attestation-signature", type=Path)
+    parser.add_argument("--windows-msi-artifact", type=Path)
+    parser.add_argument("--windows-msi-signature", type=Path)
+    parser.add_argument("--windows-msi-attestation", type=Path)
+    parser.add_argument("--windows-msi-attestation-signature", type=Path)
     parser.add_argument("--windows-nsis-artifact", type=Path, required=True)
     parser.add_argument("--windows-nsis-signature", type=Path, required=True)
     parser.add_argument("--windows-nsis-attestation", type=Path, required=True)
     parser.add_argument("--windows-nsis-attestation-signature", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     options = parser.parse_args()
+    artifacts: dict[str, tuple[Path, Path, Path, Path]] = {
+        "windows-x86_64-nsis": (
+            options.windows_nsis_artifact,
+            options.windows_nsis_signature,
+            options.windows_nsis_attestation,
+            options.windows_nsis_attestation_signature,
+        ),
+    }
+    if all([
+        options.darwin_artifact,
+        options.darwin_signature,
+        options.darwin_attestation,
+        options.darwin_attestation_signature,
+    ]):
+        artifacts["darwin-aarch64"] = (
+            options.darwin_artifact,
+            options.darwin_signature,
+            options.darwin_attestation,
+            options.darwin_attestation_signature,
+        )
+    if all([
+        options.windows_msi_artifact,
+        options.windows_msi_signature,
+        options.windows_msi_attestation,
+        options.windows_msi_attestation_signature,
+    ]):
+        artifacts["windows-x86_64-msi"] = (
+            options.windows_msi_artifact,
+            options.windows_msi_signature,
+            options.windows_msi_attestation,
+            options.windows_msi_attestation_signature,
+        )
     write_manifest(
         repository=options.repository,
         tag=options.tag,
         version=options.version,
         source_sha=options.source_sha,
-        artifacts={
-            "darwin-aarch64": (
-                options.darwin_artifact,
-                options.darwin_signature,
-                options.darwin_attestation,
-                options.darwin_attestation_signature,
-            ),
-            "windows-x86_64-msi": (
-                options.windows_msi_artifact,
-                options.windows_msi_signature,
-                options.windows_msi_attestation,
-                options.windows_msi_attestation_signature,
-            ),
-            "windows-x86_64-nsis": (
-                options.windows_nsis_artifact,
-                options.windows_nsis_signature,
-                options.windows_nsis_attestation,
-                options.windows_nsis_attestation_signature,
-            ),
-        },
+        artifacts=artifacts,
         output=options.output,
+        allow_partial=bool(options.allow_partial or set(artifacts) != EXPECTED_PLATFORMS),
     )
 
 

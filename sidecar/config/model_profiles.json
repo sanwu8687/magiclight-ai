@@ -1,0 +1,57 @@
+{
+  "default_model": "seedance_2.5",
+  "profiles": {
+    "seedance_2.5": {
+      "display_name": "即梦 Seedance 2.5",
+      "supported_capacities": [15, 30],
+      "min_duration_sec": 4,
+      "max_duration_sec": 30,
+      "supported_resolutions": ["480P", "720P", "1080P"],
+      "default_resolution": "720P",
+      "soft_max_canvas_assets": 8,
+      "hard_max_canvas_assets": 30,
+      "max_prompt_chars": 15000,
+      "default_takes_per_group": 1,
+      "default_credit_ceiling": 300
+    },
+    "seedance_2.5_draft": {
+      "display_name": "即梦 Seedance 2.5 Draft（低成本预览）",
+      "supported_capacities": [15, 30],
+      "min_duration_sec": 4,
+      "max_duration_sec": 30,
+      "supported_resolutions": ["480P", "720P", "1080P"],
+      "default_resolution": "720P",
+      "soft_max_canvas_assets": 8,
+      "hard_max_canvas_assets": 30,
+      "max_prompt_chars": 15000,
+      "default_takes_per_group": 1,
+      "default_credit_ceiling": 150
+    },
+    "seedance_2.5_flash": {
+      "display_name": "即梦 Seedance 2.5 Flash",
+      "supported_capacities": [15, 30],
+      "min_duration_sec": 4,
+      "max_duration_sec": 30,
+      "supported_resolutions": ["480P", "720P", "1080P"],
+      "default_resolution": "720P",
+      "soft_max_canvas_assets": 8,
+      "hard_max_canvas_assets": 10,
+      "max_prompt_chars": 15000,
+      "default_takes_per_group": 1,
+      "default_credit_ceiling": 200
+    },
+    "seedance_2.0_vip": {
+      "display_name": "即梦 Seedance 2.0 VIP（15s 兼容）",
+      "supported_capacities": [15],
+      "min_duration_sec": 4,
+      "max_duration_sec": 15,
+      "supported_resolutions": ["480P", "720P", "1080P"],
+      "default_resolution": "720P",
+      "soft_max_canvas_assets": 6,
+      "hard_max_canvas_assets": 9,
+      "max_prompt_chars": 4000,
+      "default_takes_per_group": 1,
+      "default_credit_ceiling": 250
+    }
+  }
+}

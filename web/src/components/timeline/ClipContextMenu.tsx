@@ -8,6 +8,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useProjectStore } from "../../store/projectStore";
 import { useEditorUiStore } from "../../store/uiStore";
 import { useClipboardStore } from "../../store/clipboardStore";
+import { useMediaStore } from "../../store/mediaStore";
+import { useStudioStore } from "../../studio/store/useStudioStore";
 import * as edit from "../../store/editActions";
 import { useT } from "../../i18n";
 import type { Clip, ClipPropertiesReq, Interpolation } from "../../lib/types";
@@ -404,6 +406,41 @@ export function ClipContextMenu({
         onSave: edit.saveMarkedRangeAsMedia,
         onClear: useEditorUiStore.getState().clearTimelineRange,
       }),
+    );
+  }
+
+  const studioEpUid = useStudioStore.getState().activeEpisodeUid;
+  if (!fadeEdge && currentClip.mediaType === "video" && studioEpUid) {
+    const mediaPath =
+      useMediaStore.getState().items.find((m) => m.id === currentClip.mediaRef)?.path || undefined;
+    const playheadFrame = useEditorUiStore.getState().currentFrame;
+    const offsetSec = Math.max(
+      0.2,
+      (playheadFrame - currentClip.startFrame + currentClip.trimStartFrame) / Math.max(1, timeline.fps),
+    );
+    items.push(
+      {
+        label: "Studio: 整卡打回重抽",
+        action: () => {
+          useStudioStore.getState().openReworkModal({
+            epUid: studioEpUid,
+            mediaPath,
+            timecodeSec: Number(offsetSec.toFixed(2)),
+            defaultMode: "redraw",
+          });
+        },
+      },
+      {
+        label: "Studio: 保头补尾（截尾帧补抽）",
+        action: () => {
+          useStudioStore.getState().openReworkModal({
+            epUid: studioEpUid,
+            mediaPath,
+            timecodeSec: Number(offsetSec.toFixed(2)),
+            defaultMode: "tail_patch",
+          });
+        },
+      },
     );
   }
 

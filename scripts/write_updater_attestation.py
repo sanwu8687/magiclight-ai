@@ -12,7 +12,7 @@ import re
 import tempfile
 
 
-EXPECTED_REPOSITORY = "appergb/OpenTake"
+EXPECTED_REPOSITORY = "sanwu8687/magiclight-ai"
 EXPECTED_PLATFORMS = frozenset(
     {"darwin-aarch64", "windows-x86_64-msi", "windows-x86_64-nsis"}
 )
@@ -33,7 +33,7 @@ _NUMERIC = r"(?:0|[1-9][0-9]*)"
 _IDENTIFIER = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 _SEMVER_RE = re.compile(
     rf"^{_NUMERIC}\.{_NUMERIC}\.{_NUMERIC}"
-    rf"(?:-{_IDENTIFIER}(?:\.{_IDENTIFIER})*)$"
+    rf"(?:-{_IDENTIFIER}(?:\.{_IDENTIFIER})*)?$"
 )
 _SOURCE_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _SAFE_ASSET_NAME_RE = re.compile(r"^[0-9A-Za-z._-]+$")
