@@ -1,0 +1,307 @@
+/* Global base. Imports tokens first so variables exist everywhere. */
+@import "./tokens.css";
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: var(--fs-md);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  cursor: default;
+}
+
+/* Numeric fields and timecodes use tabular figures (SPEC §1.8). */
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* HoverHighlight base (SPEC §9.7): faint background that fades in on hover. */
+.hover-area {
+  border-radius: var(--radius-sm);
+  transition:
+    background-color var(--anim-hover) var(--ease-out),
+    color var(--anim-hover) var(--ease-out),
+    opacity var(--anim-hover) var(--ease-out),
+    transform var(--anim-hover) var(--ease-out);
+}
+.hover-area:not(:disabled):hover {
+  background-color: rgba(255, 255, 255, var(--op-faint));
+}
+.hover-area.is-active {
+  background-color: rgba(255, 255, 255, var(--op-soft));
+}
+.hover-area.is-active:not(:disabled):hover {
+  background-color: rgba(255, 255, 255, var(--op-muted));
+}
+.hover-area:disabled {
+  background-color: transparent;
+}
+.hover-area:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+@keyframes app-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes dialog-backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dialog-surface-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes toast-enter {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.app-view-enter {
+  animation: app-view-enter var(--anim-transition) var(--ease-out) both;
+}
+
+.app-dialog-backdrop {
+  animation: dialog-backdrop-enter var(--anim-hover) var(--ease-out) both;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-dialog-surface {
+  animation: dialog-surface-enter var(--anim-transition) var(--ease-out) both;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-toast {
+  animation: toast-enter var(--anim-transition) var(--ease-out) both;
+}
+
+.home-project-card:hover {
+  background-color: var(--home-hover) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+button {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: default;
+}
+
+/* Every native or explicitly focusable control gets one predictable keyboard
+ * affordance. Component-specific focus styles can layer on top of this base. */
+:where(button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: var(--bw-medium) solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.editor-panel-shell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: calc(var(--panel-gap) / 2);
+  background: var(--bg-base);
+}
+
+.editor-panel-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.editor-panel-focus-ring {
+  position: absolute;
+  inset: calc(var(--panel-gap) / 2);
+  pointer-events: none;
+  border: var(--bw-medium) solid var(--accent-primary);
+  border-radius: var(--radius-sm);
+  transition: opacity var(--anim-transition) var(--ease-out);
+}
+
+.split-pane-separator {
+  outline: none;
+  transition:
+    background-color var(--anim-hover) var(--ease-out),
+    box-shadow var(--anim-hover) var(--ease-out);
+}
+
+.split-pane-separator[aria-orientation="vertical"][data-pointer-near="true"],
+.split-pane-separator[aria-orientation="vertical"][data-interaction-state="dragging"],
+.split-pane-separator[aria-orientation="vertical"]:focus-visible {
+  background: linear-gradient(
+    to right,
+    transparent calc(50% - 2px),
+    rgba(245, 239, 228, 0.22) calc(50% - 2px),
+    rgba(245, 239, 228, 0.22) calc(50% + 2px),
+    transparent calc(50% + 2px)
+  );
+}
+
+.split-pane-separator[aria-orientation="horizontal"][data-pointer-near="true"],
+.split-pane-separator[aria-orientation="horizontal"][data-interaction-state="dragging"],
+.split-pane-separator[aria-orientation="horizontal"]:focus-visible {
+  background: linear-gradient(
+    to bottom,
+    transparent calc(50% - 2px),
+    rgba(245, 239, 228, 0.22) calc(50% - 2px),
+    rgba(245, 239, 228, 0.22) calc(50% + 2px),
+    transparent calc(50% + 2px)
+  );
+}
+
+.split-pane-separator:focus-visible {
+  box-shadow: 0 0 0 var(--bw-medium) var(--accent-primary);
+}
+
+.timeline-clip-access-button {
+  border: 2px solid transparent;
+  border-radius: var(--radius-sm);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.timeline-clip-access-button:focus-visible {
+  opacity: 1;
+  outline: none;
+  background: rgba(72, 170, 255, 0.16);
+  border-color: var(--accent-primary);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 0 0 4px rgba(72, 170, 255, 0.22);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  :where(button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+    outline-color: Highlight;
+  }
+
+  .editor-panel-focus-ring,
+  .timeline-clip-access-button:focus-visible {
+    border-color: Highlight;
+  }
+}
+
+input,
+textarea {
+  font-family: inherit;
+}
+
+/* Compact desktop controls retain their visual track/glyph sizes while the
+ * actual keyboard/pointer target remains usable. */
+input[type="range"] {
+  min-height: 24px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* Zoom slider (SPEC §4.3): mini track tinted accent.primary. */
+.zoom-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 24px;
+  background: transparent;
+}
+.zoom-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+}
+.zoom-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  cursor: pointer;
+}
+.zoom-slider::-moz-range-track {
+  height: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 2px;
+}
+.zoom-slider::-moz-range-thumb {
+  width: 10px;
+  height: 10px;
+  border: none;
+  border-radius: 50%;
+  background: var(--accent-primary);
+  cursor: pointer;
+}
