@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { writeEpisodeManifest } from "./asset-manager.js";
+import { getFfmpegBinary } from "./auto-editor.js";
 import { getRepoRoot, type StudioDb } from "./db.js";
 import { buildTimelineExportPath, resolveEpisodeFile } from "./episode-files.js";
 import {
@@ -24,12 +25,6 @@ function getStudioCliBinary(): { cmd: string; prefixArgs: string[] } {
   if (fs.existsSync(releaseBin)) return { cmd: releaseBin, prefixArgs: [] };
   if (fs.existsSync(debugBin)) return { cmd: debugBin, prefixArgs: [] };
   return { cmd: "cargo", prefixArgs: ["run", "-p", "opentake-studio-cli", "--"] };
-}
-
-function getFfmpegBinary(): string {
-  const repo = getRepoRoot();
-  const bundled = path.join(repo, "src-tauri", "binaries", "ffmpeg-x86_64-pc-windows-msvc.exe");
-  return fs.existsSync(bundled) ? bundled : "ffmpeg";
 }
 
 function parseAspectToDimensions(aspect: string): { width: number; height: number } {

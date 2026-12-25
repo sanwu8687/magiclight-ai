@@ -74,7 +74,21 @@ export function resolveEpisodeFile(epDir: string, episodeId: string, kind: Episo
   return canonical;
 }
 
-export function buildTakeVideoFileName(episodeId: string, gid: string, takeNum: number): string {
+export function buildTakeVideoFileName(
+  episodeId: string,
+  gid: string,
+  takeNum: number,
+  variantLabel?: string | null,
+): string {
+  const cleanVariant = (variantLabel || "")
+    .trim()
+    .replace(/[<>:"/\\|?*\s]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32);
+  if (cleanVariant) {
+    return `${formatEpisodeCnPrefix(episodeId)}_${gid}_${cleanVariant}_卡${takeNum}.mp4`;
+  }
   return `${formatEpisodeCnPrefix(episodeId)}_${gid}_卡${takeNum}.mp4`;
 }
 

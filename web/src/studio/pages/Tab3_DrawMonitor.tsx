@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -65,6 +66,7 @@ export function Tab3DrawMonitor() {
     refreshProjectEpisodes,
     setBusy,
     setError,
+    openProject,
   } = useStudioStore();
 
   const [dryRunText, setDryRunText] = useState<string | null>(null);
@@ -1183,7 +1185,7 @@ export function Tab3DrawMonitor() {
                           )}
 
                           {t.status === "COMPLETED" && (
-                            <div style={{ display: "flex", gap: 4 }}>
+                            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                               <button
                                 type="button"
                                 className="ot-btn"
@@ -1207,6 +1209,26 @@ export function Tab3DrawMonitor() {
                                 }
                               >
                                 <Check size={10} /> 主用
+                              </button>
+                              <button
+                                type="button"
+                                className="ot-btn"
+                                style={{ width: "100%", height: 24, fontSize: 10.5, borderColor: "#06B6D4", color: "#67E8F9" }}
+                                title="抽取当前成片末帧存为全局视频截帧资产（L3 派生资产），可用于下一镜续接首帧或原帧二创"
+                                onClick={() =>
+                                  void runBusy("截取成片关键帧并入库资产...", async () => {
+                                    const harvested = await studioApi.harvestFrameFromTake(t.take_uid, {
+                                      scope: "global",
+                                      category: "video_frame",
+                                    });
+                                    await openProject(project.project_code, false);
+                                    pushToast(
+                                      `已截取 ${harvested.timecodeSec}s 帧存为资产：${harvested.asset.tag_name}`,
+                                    );
+                                  })
+                                }
+                              >
+                                <Camera size={10} /> 截帧存资产
                               </button>
                             </div>
                           )}

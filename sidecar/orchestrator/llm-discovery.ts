@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { getRepoRoot } from "./db.js";
+import { getRepoRoot, getStudioDataDir } from "./db.js";
 import type { LlmProviderInfo } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -28,7 +28,7 @@ export interface LlmDiscoverySnapshot {
 }
 
 function getConfigDir(): string {
-  return path.join(getRepoRoot(), "sidecar", "config");
+  return path.join(getStudioDataDir(), "config");
 }
 
 function getProvidersSnapshotPath(): string {
@@ -40,7 +40,9 @@ function getCustomConfigPath(): string {
 }
 
 function readCustomConfigs(): { selectedId?: string; custom: CustomLlmConfig[] } {
-  const p = getCustomConfigPath();
+  const userPath = getCustomConfigPath();
+  const legacyPath = path.join(getRepoRoot(), "sidecar", "config", "llm_custom.json");
+  const p = fs.existsSync(userPath) ? userPath : legacyPath;
   if (!fs.existsSync(p)) return { custom: [] };
   try {
     const parsed = JSON.parse(fs.readFileSync(p, "utf-8")) as {
@@ -270,6 +272,32 @@ function detectEnvApis(): LlmProviderInfo[] {
   });
 }
 
+async function detectClaude(): Promise<LlmProviderInfo> {
+  const cmd = process.platform === "win32" ? "claude.cmd" : "claude";
+  let available = false;
+  let reason = "未检测到 claude 命令";
+  try {
+    const res = await execFileAsync(cmd, ["--version"], {
+      timeout: 2000,
+      shell: process.platform === "win32",
+      windowsHide: true,
+    });
+    available = true;
+    const ver = (res.stdout || res.stderr || "").trim();
+    reason = ver ? `CLI 就绪 (${ver.slice(0, 48)})` : "Claude CLI 就绪";
+  } catch {
+    available = false;
+  }
+  return {
+    id: "claude",
+    kind: "claude",
+    label: "Claude Code CLI (claude)",
+    model: "claude-sonnet-4-5",
+    available,
+    reason,
+  };
+}
+
 export async function discoverLlmProviders(opts?: { force?: boolean }): Promise<LlmDiscoverySnapshot> {
   if (!opts?.force && cachedDiscovery && Date.now() - cachedDiscovery.ts <= DISCOVERY_CACHE_TTL_MS) {
     return cachedDiscovery.snapshot;
@@ -279,8 +307,9 @@ export async function discoverLlmProviders(opts?: { force?: boolean }): Promise<
   }
 
   const runProbe = async (): Promise<LlmDiscoverySnapshot> => {
-    const [codex, antigravity, ollamaList] = await Promise.all([
+    const [codex, claude, antigravity, ollamaList] = await Promise.all([
       detectCodex(),
+      detectClaude(),
       detectAntigravity(),
       detectOllama(),
     ]);
@@ -297,7 +326,7 @@ export async function discoverLlmProviders(opts?: { force?: boolean }): Promise<
       baseUrl: item.baseUrl,
     }));
 
-    const providers: LlmProviderInfo[] = [codex, antigravity, ...customList, ...envApis, ...ollamaList];
+    const providers: LlmProviderInfo[] = [codex, claude, antigravity, ...customList, ...envApis, ...ollamaList];
 
     const selectedOk =
       Boolean(cfg.selectedId) && providers.some((p) => p.id === cfg.selectedId && p.available);
@@ -379,7 +408,7 @@ export async function upsertCustomLlmProvider(input: CustomLlmConfig): Promise<L
   else cfg.custom.push(input);
   cfg.selectedId = input.id;
   writeCustomConfigs(cfg);
-  return discoverLlmProviders();
+  return discoverLlmProviders({ force: true });
 }
 
 export function resolveProviderSecret(providerId: string): {

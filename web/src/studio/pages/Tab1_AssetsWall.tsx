@@ -1,8 +1,10 @@
 import { useEffect, useState, type ChangeEvent } from "react";
-import { AlertTriangle, CheckCircle2, FileText, RefreshCw, Upload, ArrowRight, User, Image as ImageIcon, Lock } from "lucide-react";
+import { AlertTriangle, CheckCircle2, FileText, RefreshCw, Upload, ArrowRight, User, Image as ImageIcon, Lock, Wand2 } from "lucide-react";
 import { mediaStreamUrl, studioApi } from "../api";
+import { AssetRemixModal } from "../components/AssetRemixModal";
 import { useStudioStore } from "../store/useStudioStore";
 import { StatusBadge } from "../components/StatusBadge";
+import type { StudioAssetCategory } from "../types";
 
 export function Tab1AssetsWall() {
   const {
@@ -19,6 +21,7 @@ export function Tab1AssetsWall() {
   const [showScriptEditor, setShowScriptEditor] = useState(false);
   const [scriptDraft, setScriptDraft] = useState("");
   const [batchMessage, setBatchMessage] = useState<string | null>(null);
+  const [remixOpen, setRemixOpen] = useState(false);
 
   useEffect(() => {
     if (episodeDetail) {
@@ -53,7 +56,7 @@ export function Tab1AssetsWall() {
     }
   }
 
-  function handleUploadMissing(alias: string, cat: "character" | "scene" | "prop" | "patch_anchor") {
+  function handleUploadMissing(alias: string, cat: StudioAssetCategory) {
     return (e: ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
@@ -86,6 +89,14 @@ export function Tab1AssetsWall() {
           </div>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
+          <button
+            type="button"
+            className="ot-btn"
+            style={{ borderColor: "#8B5CF6", color: "#C4B5FD" }}
+            onClick={() => setRemixOpen(true)}
+          >
+            <Wand2 size={13} /> AI 资产二创 / 定帧
+          </button>
           <button type="button" className="ot-btn" onClick={() => setShowScriptEditor((v) => !v)}>
             <FileText size={13} /> {showScriptEditor ? "收起剧本" : "编辑本集剧本"}
           </button>
@@ -277,7 +288,19 @@ export function Tab1AssetsWall() {
                           {a.tag_name}
                         </div>
                         <div style={{ fontSize: 11.5, color: "#9AA7BD", marginTop: 2 }}>
-                          {a.category === "character" ? "角色" : a.category === "scene" ? "场景" : "道具"}：{a.script_alias || "-"}
+                          {a.category === "character"
+                            ? "人物"
+                            : a.category === "product"
+                              ? "商品"
+                              : a.category === "scene"
+                                ? "场景"
+                                : a.category === "style_ref"
+                                  ? "风格卡"
+                                  : a.category === "keyframe"
+                                    ? "首尾帧"
+                                    : a.category === "video_frame"
+                                      ? "视频帧"
+                                      : "道具"}：{a.script_alias || "-"}
                         </div>
                         <div style={{ fontSize: 11, color: "#647188", marginTop: 2 }}>
                           {isMissing
@@ -395,6 +418,20 @@ export function Tab1AssetsWall() {
           </button>
         </div>
       </div>
+
+      <AssetRemixModal
+        open={remixOpen}
+        projectCode={project.project_code}
+        episodeId={episode.episode_id}
+        defaultRatio={project.aspect_ratio}
+        assets={[...assets, ...globalAssets]}
+        initialMode="variation"
+        onClose={() => setRemixOpen(false)}
+        onSuccess={async () => {
+          await openProject(project.project_code, false);
+          await refreshActiveEpisode();
+        }}
+      />
     </div>
   );
 }

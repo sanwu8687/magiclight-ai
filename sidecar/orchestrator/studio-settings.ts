@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { getDreaminaAccountStatus } from "../workers/dreamina-worker.js";
+import { getStudioDataDir, resolveFfmpegBinary } from "./db.js";
 import {
   discoverLlmProviders,
   getLlmSnapshot,
@@ -11,14 +12,27 @@ import {
   type LlmDiscoverySnapshot,
 } from "./llm-discovery.js";
 
+export { getStudioDataDir };
+
 const execFileAsync = promisify(execFile);
+
+export type StudioAspectRatio = "9:16" | "16:9" | "3:4" | "4:3" | "1:1" | "21:9";
+export type StudioResolution = "480P" | "720P" | "1080P" | "2K" | "4K";
+
+export function normalizeStudioResolution(raw?: string | null): StudioResolution | null {
+  const upper = (raw || "").trim().toUpperCase();
+  if (upper === "480P" || upper === "720P" || upper === "1080P" || upper === "2K" || upper === "4K") {
+    return upper;
+  }
+  return null;
+}
 
 export interface StudioGlobalSettings {
   defaultNasRoot: string;
-  defaultAspectRatio: "9:16" | "16:9" | "3:4" | "1:1";
+  defaultAspectRatio: StudioAspectRatio;
   defaultCapacity: 15 | 30;
   defaultVideoModel: string;
-  defaultResolution: "480P" | "720P" | "1080P";
+  defaultResolution: StudioResolution;
   defaultTakesPerGroup: number;
   creditCeilingPerTake: number;
   defaultLlmProviderId: string;
@@ -26,6 +40,12 @@ export interface StudioGlobalSettings {
   codexReasoningEffort: "low" | "medium" | "high";
   dreaminaCliPath: string;
   ffmpegPath: string;
+  imageGenEngine: "auto" | "ark_seedream" | "dreamina_cli";
+  arkApiBaseUrl: string;
+  arkApiKey: string;
+  arkApiKeyConfigured?: boolean;
+  arkApiKeyMasked?: string;
+  arkImageModel: string;
   themeMode: "magiclight-dark";
   autoCheckUpdates: boolean;
   updatedAt: string;
@@ -71,17 +91,11 @@ export interface EnvironmentDiagnosticsReport {
 }
 
 export const CODEX_MODEL_PRESETS: CodexPresetOption[] = [
-  { id: "codex-6.3", label: "Codex 6.3（官方高阶剪辑推荐）", note: "适合复杂多轨粗剪、FCPXML 与剧本深层调度" },
+  { id: "codex-6.3", label: "Codex 6.3（官方高阶编排推荐）", note: "适合复杂创意策划、多集联动拆解与剧本深层调度" },
   { id: "gpt-5.6-sol", label: "GPT-5.6-SOL（当前本机常用）", note: "均衡速度与推理深度，适合日常编排与返修" },
   { id: "gpt-5.3-codex", label: "GPT-5.3-Codex（轻量高速）", note: "延迟低，适合单句提示词微调与脚本校对" },
   { id: "gpt-5.4", label: "GPT-5.4（长文本多集统筹）", note: "适合超长剧本文本切集与全集审核" },
 ];
-
-export function getStudioDataDir(): string {
-  const override = process.env.OPENTAKE_STUDIO_DATA_DIR?.trim();
-  if (override) return path.resolve(override);
-  return path.join(os.homedir(), ".opentake-studio");
-}
 
 export function getStudioSettingsPath(overridePath?: string): string {
   if (overridePath?.trim()) return path.resolve(overridePath);
@@ -96,15 +110,36 @@ export function getCodexConfigPath(overridePath?: string): string {
   return path.join(os.homedir(), ".codex", "config.toml");
 }
 
+export function sanitizeStudioSettingsForApi(settings: StudioGlobalSettings): StudioGlobalSettings {
+  const rawKey = typeof settings.arkApiKey === "string" ? settings.arkApiKey.trim() : "";
+  const configured = rawKey.length > 0;
+  let masked = "";
+  if (configured) {
+    masked =
+      rawKey.length <= 8
+        ? "*".repeat(rawKey.length)
+        : `${rawKey.slice(0, 4)}...${rawKey.slice(-4)}`;
+  }
+  return {
+    ...settings,
+    arkApiKey: "",
+    arkApiKeyConfigured: configured,
+    arkApiKeyMasked: masked,
+  };
+}
+
 export function buildDefaultStudioSettings(): StudioGlobalSettings {
-  const fallbackRoot = process.env.OPENTAKE_DEFAULT_NAS_ROOT?.trim()
-    || (process.platform === "win32" ? "F:/AI/魔光AI制作/Dramas" : path.join(os.homedir(), "MagicLightProjects"));
+  const docsDir = path.join(os.homedir(), "Documents");
+  const defaultLocalRoot = fs.existsSync(docsDir)
+    ? path.join(docsDir, "MagicLightProjects")
+    : path.join(os.homedir(), "MagicLightProjects");
+  const fallbackRoot = process.env.OPENTAKE_DEFAULT_NAS_ROOT?.trim() || defaultLocalRoot;
   return {
     defaultNasRoot: fallbackRoot,
     defaultAspectRatio: "9:16",
     defaultCapacity: 30,
-    defaultVideoModel: "seedance_2.5",
-    defaultResolution: "720P",
+    defaultVideoModel: "dreamina_happywan",
+    defaultResolution: "480P",
     defaultTakesPerGroup: 1,
     creditCeilingPerTake: 300,
     defaultLlmProviderId: "codex",
@@ -112,6 +147,10 @@ export function buildDefaultStudioSettings(): StudioGlobalSettings {
     codexReasoningEffort: "low",
     dreaminaCliPath: process.env.DREAMINA_CLI_PATH?.trim() || "dreamina-canvas",
     ffmpegPath: process.env.FFMPEG_PATH?.trim() || "ffmpeg",
+    imageGenEngine: "auto",
+    arkApiBaseUrl: process.env.ARK_API_BASE_URL?.trim() || "https://ark.cn-beijing.volces.com/api/v3",
+    arkApiKey: process.env.ARK_API_KEY?.trim() || "",
+    arkImageModel: process.env.ARK_IMAGE_MODEL?.trim() || "doubao-seedream-4-0-250828",
     themeMode: "magiclight-dark",
     autoCheckUpdates: true,
     updatedAt: new Date().toISOString(),
@@ -155,8 +194,85 @@ function upsertTopLevelTomlString(raw: string, key: string, value: string): stri
   return lines.join(eol);
 }
 
+export function readCodexModelsCache(codexConfigPath?: string): Array<{
+  slug: string;
+  displayName: string;
+  visibility: string;
+}> {
+  const cfgDir = path.dirname(getCodexConfigPath(codexConfigPath));
+  const cachePath = path.join(cfgDir, "models_cache.json");
+  if (!fs.existsSync(cachePath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(cachePath, "utf-8")) as {
+      models?: Array<{ slug?: string; display_name?: string; visibility?: string }>;
+    };
+    if (!Array.isArray(parsed.models)) return [];
+    return parsed.models
+      .filter((m) => typeof m?.slug === "string" && m.slug.trim())
+      .map((m) => ({
+        slug: m.slug!.trim(),
+        displayName: (m.display_name || m.slug || "").trim(),
+        visibility: (m.visibility || "list").trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function resolveEffectiveCodexModel(
+  codexConfigPath?: string,
+  excludeModel?: string | null,
+): {
+  configuredModel: string | null;
+  overrideModel: string | null;
+  availableListSlugs: string[];
+} {
+  const cfg = readCodexConfig(codexConfigPath);
+  const configuredModel = cfg.model;
+  const cached = readCodexModelsCache(codexConfigPath);
+  const allSlugs = new Set(cached.map((m) => m.slug));
+  const availableListSlugs = cached.filter((m) => m.visibility === "list").map((m) => m.slug);
+
+  let overrideModel: string | null = null;
+  if (excludeModel) {
+    overrideModel =
+      availableListSlugs.find((s) => s !== excludeModel) ||
+      cached.find((m) => m.slug !== excludeModel)?.slug ||
+      null;
+  } else if (availableListSlugs.length > 0 && configuredModel && !allSlugs.has(configuredModel)) {
+    overrideModel =
+      availableListSlugs.find((s) => /5\.6/i.test(s)) ||
+      availableListSlugs.find((s) => /luna/i.test(s)) ||
+      availableListSlugs[0];
+  }
+
+  return {
+    configuredModel,
+    overrideModel,
+    availableListSlugs,
+  };
+}
+
 export function readCodexConfig(overridePath?: string): CodexConfigInfo {
   const configPath = getCodexConfigPath(overridePath);
+  const cachedModels = readCodexModelsCache(overridePath);
+  const mergedPresets: CodexPresetOption[] = [];
+  const seenIds = new Set<string>();
+  for (const m of cachedModels) {
+    if (m.visibility !== "list" || seenIds.has(m.slug)) continue;
+    seenIds.add(m.slug);
+    mergedPresets.push({
+      id: m.slug,
+      label: `${m.displayName || m.slug}（本机可用）`,
+      note: "来自本机 Codex CLI models_cache.json 实时可用列表",
+    });
+  }
+  for (const preset of CODEX_MODEL_PRESETS) {
+    if (seenIds.has(preset.id)) continue;
+    seenIds.add(preset.id);
+    mergedPresets.push(preset);
+  }
+
   if (!fs.existsSync(configPath)) {
     return {
       exists: false,
@@ -165,7 +281,7 @@ export function readCodexConfig(overridePath?: string): CodexConfigInfo {
       reasoningEffort: null,
       sandboxMode: null,
       rawSnippet: "",
-      presets: CODEX_MODEL_PRESETS,
+      presets: mergedPresets,
     };
   }
   const raw = fs.readFileSync(configPath, "utf-8");
@@ -176,7 +292,7 @@ export function readCodexConfig(overridePath?: string): CodexConfigInfo {
     reasoningEffort: readTopLevelTomlString(raw, "model_reasoning_effort"),
     sandboxMode: readTopLevelTomlString(raw, "sandbox_mode"),
     rawSnippet: raw.split(/\r?\n/).slice(0, 40).join("\n"),
-    presets: CODEX_MODEL_PRESETS,
+    presets: mergedPresets,
   };
 }
 
@@ -279,7 +395,7 @@ export function loadStudioSettings(overridePath?: string, codexConfigOverride?: 
 }
 
 export async function updateStudioSettings(
-  patch: Partial<StudioGlobalSettings>,
+  patch: Partial<StudioGlobalSettings> & { clearArkApiKey?: boolean },
   opts?: { studioSettingsPath?: string; codexConfigPath?: string; syncProvider?: boolean },
 ): Promise<StudioGlobalSettings> {
   const current = loadStudioSettings(opts?.studioSettingsPath, opts?.codexConfigPath);
@@ -292,7 +408,9 @@ export async function updateStudioSettings(
     defaultAspectRatio:
       patch.defaultAspectRatio === "16:9" ||
       patch.defaultAspectRatio === "3:4" ||
+      patch.defaultAspectRatio === "4:3" ||
       patch.defaultAspectRatio === "1:1" ||
+      patch.defaultAspectRatio === "21:9" ||
       patch.defaultAspectRatio === "9:16"
         ? patch.defaultAspectRatio
         : current.defaultAspectRatio,
@@ -302,11 +420,7 @@ export async function updateStudioSettings(
         ? patch.defaultVideoModel.trim()
         : current.defaultVideoModel,
     defaultResolution:
-      patch.defaultResolution === "480P" ||
-      patch.defaultResolution === "720P" ||
-      patch.defaultResolution === "1080P"
-        ? patch.defaultResolution
-        : current.defaultResolution,
+      normalizeStudioResolution(patch.defaultResolution) ?? current.defaultResolution,
     defaultTakesPerGroup:
       typeof patch.defaultTakesPerGroup === "number" && Number.isFinite(patch.defaultTakesPerGroup)
         ? Math.max(1, Math.min(4, Math.floor(patch.defaultTakesPerGroup)))
@@ -337,6 +451,26 @@ export async function updateStudioSettings(
       typeof patch.ffmpegPath === "string" && patch.ffmpegPath.trim()
         ? patch.ffmpegPath.trim()
         : current.ffmpegPath,
+    imageGenEngine:
+      patch.imageGenEngine === "ark_seedream" ||
+      patch.imageGenEngine === "dreamina_cli" ||
+      patch.imageGenEngine === "auto"
+        ? patch.imageGenEngine
+        : current.imageGenEngine,
+    arkApiBaseUrl:
+      typeof patch.arkApiBaseUrl === "string" && patch.arkApiBaseUrl.trim()
+        ? patch.arkApiBaseUrl.trim()
+        : current.arkApiBaseUrl,
+    arkApiKey:
+      patch.clearArkApiKey
+        ? ""
+        : typeof patch.arkApiKey === "string" && patch.arkApiKey.trim().length > 0
+          ? patch.arkApiKey.trim()
+          : current.arkApiKey,
+    arkImageModel:
+      typeof patch.arkImageModel === "string" && patch.arkImageModel.trim()
+        ? patch.arkImageModel.trim()
+        : current.arkImageModel,
     themeMode: "magiclight-dark",
     autoCheckUpdates:
       typeof patch.autoCheckUpdates === "boolean" ? patch.autoCheckUpdates : current.autoCheckUpdates,
@@ -401,6 +535,7 @@ async function probeBinary(
 export async function runEnvironmentDiagnostics(): Promise<EnvironmentDiagnosticsReport> {
   const settings = loadStudioSettings();
   const codexConfig = readCodexConfig();
+  const resolvedFfmpeg = resolveFfmpegBinary(settings.ffmpegPath);
 
   const [codexProbe, dreaminaBinProbe, dreaminaAccountRaw, ffmpegProbe, llm] = await Promise.all([
     probeBinary("codex", ["--version"]),
@@ -409,7 +544,7 @@ export async function runEnvironmentDiagnostics(): Promise<EnvironmentDiagnostic
       ok: false,
       error: { message: e instanceof Error ? e.message : String(e) },
     })),
-    probeBinary(settings.ffmpegPath || "ffmpeg", ["-version"]),
+    probeBinary(resolvedFfmpeg, ["-version"]),
     discoverLlmProviders().catch(async () => getLlmSnapshot()),
   ]);
 
@@ -469,8 +604,8 @@ export async function runEnvironmentDiagnostics(): Promise<EnvironmentDiagnostic
       label: "FFmpeg 媒体引擎",
       available: ffmpegProbe.ok,
       versionOrStatus: ffmpegProbe.ok ? ffmpegProbe.line : "未检测到 ffmpeg",
-      detail: ffmpegProbe.ok ? "可用于音频提取、转码与粗剪合片" : ffmpegProbe.error || "请安装 FFmpeg 或指定路径",
-      path: settings.ffmpegPath,
+      detail: ffmpegProbe.ok ? "可用于视频抽帧拉片、音频提取与转码处理" : ffmpegProbe.error || "请安装 FFmpeg 或指定路径",
+      path: resolvedFfmpeg,
     },
     sidecar: {
       id: "sidecar",

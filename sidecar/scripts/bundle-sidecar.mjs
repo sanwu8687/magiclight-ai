@@ -25,11 +25,48 @@ await esbuild.build({
   outfile: outFile,
 });
 
+// 1b. Bundle standalone MCP server (magiclight-mcp-server.ts -> dist/mcp-server.mjs)
+const mcpOutFile = path.join(distDir, "mcp-server.mjs");
+await esbuild.build({
+  entryPoints: [path.join(sidecarRoot, "mcp", "magiclight-mcp-server.ts")],
+  bundle: true,
+  platform: "node",
+  format: "esm",
+  banner: {
+    js: "import { createRequire as __mlCreateRequire } from 'node:module'; const require = __mlCreateRequire(import.meta.url);",
+  },
+  outfile: mcpOutFile,
+});
+
 // 2. Copy schema.sql alongside server.mjs (db.ts resolves __dirname/schema.sql)
 fs.copyFileSync(
   path.join(sidecarRoot, "orchestrator", "schema.sql"),
   path.join(distDir, "schema.sql"),
 );
+
+// 2b. Copy read-only runtime config JSONs & Seedance skill templates into dist/
+const distConfigDir = path.join(distDir, "config");
+fs.mkdirSync(distConfigDir, { recursive: true });
+for (const cfgFile of ["creative_categories.json", "model_profiles.json"]) {
+  const srcCfg = path.join(sidecarRoot, "config", cfgFile);
+  if (fs.existsSync(srcCfg)) {
+    fs.copyFileSync(srcCfg, path.join(distConfigDir, cfgFile));
+  }
+}
+
+const repoRoot = path.resolve(sidecarRoot, "..");
+const srcSkillDir = path.join(repoRoot, "skills", "script-to-seedance-25-multi");
+const distSkillDir = path.join(distDir, "skills", "script-to-seedance-25-multi");
+if (fs.existsSync(srcSkillDir)) {
+  fs.cpSync(srcSkillDir, distSkillDir, {
+    recursive: true,
+    dereference: true,
+    filter: (src) => {
+      const base = path.basename(src);
+      return base !== ".git" && base !== "__pycache__";
+    },
+  });
+}
 
 // 3. Copy better-sqlite3 and its runtime dependencies into dist/node_modules (dereferencing pnpm symlinks)
 const distNodeModules = path.join(distDir, "node_modules");
@@ -61,5 +98,5 @@ function copyPackageTree(pkgName, fromJsonPath) {
 copyPackageTree("better-sqlite3", path.join(sidecarRoot, "package.json"));
 
 console.log(
-  `[bundle-sidecar] Ready: dist/server.mjs + schema.sql + ${copied.size} native runtime package(s): ${[...copied].join(", ")}`,
+  `[bundle-sidecar] Ready: dist/server.mjs + dist/mcp-server.mjs + schema.sql + ${copied.size} native runtime package(s): ${[...copied].join(", ")}`,
 );

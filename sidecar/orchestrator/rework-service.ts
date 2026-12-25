@@ -2,23 +2,16 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { getRepoRoot, type StudioDb } from "./db.js";
+import { getFfmpegBinary } from "./auto-editor.js";
+import type { StudioDb } from "./db.js";
 import { resolveEpisodeFile } from "./episode-files.js";
 import { getEpisodeDir, getProjectDir } from "./fingerprint.js";
 import { sseHub } from "./sse.js";
-import { loadStudioSettings } from "./studio-settings.js";
 import { buildEpisodeTimeline, createTailPatch } from "./timeline-bridge.js";
 import type { DrawGroupRow, EpisodeRow, GroupBinding, ProjectRow, ReviewTicketRow, VideoTakeRow } from "./types.js";
 import { invokeSelectedLlm, updateGroupPromptAndRecheck } from "../workers/skill-runner.js";
 
 const execFileAsync = promisify(execFile);
-
-function getFfmpegBinary(): string {
-  const repo = getRepoRoot();
-  const bundled = path.join(repo, "src-tauri", "binaries", "ffmpeg-x86_64-pc-windows-msvc.exe");
-  if (fs.existsSync(bundled)) return bundled;
-  return loadStudioSettings().ffmpegPath || "ffmpeg";
-}
 
 function resolveGroupAndTake(
   db: StudioDb,

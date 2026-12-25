@@ -10,5 +10,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["orchestrator/**/*.ts", "workers/**/*.ts", "test/**/*.ts"]
+  "include": ["orchestrator/**/*.ts", "workers/**/*.ts", "mcp/**/*.ts", "test/**/*.ts"]
 }

@@ -1,6 +1,7 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import type { StudioDb } from "./db.js";
+import { getStudioDataDir, type StudioDb } from "./db.js";
 import { getEpisodeDir, getProjectDir } from "./fingerprint.js";
 import type { EpisodeRow, ProjectRow } from "./types.js";
 
@@ -320,6 +321,94 @@ export function isPathInsideProjectRoots(db: StudioDb, candidatePath: string): b
       }
     }
   }
+  return false;
+}
+
+function normFsPath(target: string): string {
+  const resolved = path.resolve(target);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isSameOrInsideDir(candidateResolved: string, dirResolved: string): boolean {
+  const normCandidate = normFsPath(candidateResolved);
+  const normDir = normFsPath(dirResolved);
+  const prefix = normDir.endsWith(path.sep) ? normDir : `${normDir}${path.sep}`;
+  return normCandidate === normDir || normCandidate.startsWith(prefix);
+}
+
+export function isAllowedMediaPath(db: StudioDb, candidatePath: string): boolean {
+  if (!candidatePath?.trim()) return false;
+  const resolved = path.resolve(candidatePath);
+  if (isPathInsideProjectRoots(db, resolved)) return true;
+
+  const thumbsDir = path.join(os.tmpdir(), "opentake_media_thumbs");
+  if (isSameOrInsideDir(resolved, thumbsDir) || isSameOrInsideDir(resolved, getStudioDataDir())) {
+    return true;
+  }
+
+  const targetNorm = normFsPath(resolved);
+
+  const assetRows = db
+    .prepare(
+      `SELECT a.rel_path, p.project_code, p.project_name, p.nas_root_path, p.workspace_mode, p.default_category,
+              p.aspect_ratio, p.resolution, p.fps, p.default_capacity, p.default_model, p.default_takes_per_group,
+              p.credit_ceiling_per_take, p.status, p.created_at, p.updated_at
+       FROM assets a
+       JOIN projects p ON p.project_code = a.project_code
+       WHERE a.rel_path IS NOT NULL AND a.rel_path != ''`,
+    )
+    .all() as Array<ProjectRow & { rel_path: string }>;
+  for (const row of assetRows) {
+    const abs = path.isAbsolute(row.rel_path)
+      ? row.rel_path
+      : path.join(getProjectDir(row), row.rel_path);
+    if (normFsPath(abs) === targetNorm) return true;
+  }
+
+  const sourceVideoRows = db
+    .prepare("SELECT source_video_path FROM episodes WHERE source_video_path IS NOT NULL AND source_video_path != ''")
+    .all() as Array<{ source_video_path: string }>;
+  for (const row of sourceVideoRows) {
+    if (normFsPath(row.source_video_path) === targetNorm) return true;
+  }
+
+  try {
+    const libraryVideoRows = db
+      .prepare("SELECT video_path FROM project_video_analyses WHERE video_path IS NOT NULL AND video_path != ''")
+      .all() as Array<{ video_path: string }>;
+    for (const row of libraryVideoRows) {
+      if (normFsPath(row.video_path) === targetNorm) return true;
+    }
+  } catch {
+    // ignore if table not present in legacy test fixture
+  }
+
+  const takeRows = db
+    .prepare(
+      `SELECT vt.rel_file_path, e.episode_id, p.project_code, p.project_name, p.nas_root_path, p.workspace_mode,
+              p.default_category, p.aspect_ratio, p.resolution, p.fps, p.default_capacity, p.default_model,
+              p.default_takes_per_group, p.credit_ceiling_per_take, p.status, p.created_at, p.updated_at
+       FROM video_takes vt
+       JOIN draw_groups g ON g.group_uid = vt.group_uid
+       JOIN episodes e ON e.ep_uid = g.ep_uid
+       JOIN projects p ON p.project_code = e.project_code
+       WHERE vt.rel_file_path IS NOT NULL AND vt.rel_file_path != ''`,
+    )
+    .all() as Array<ProjectRow & { rel_file_path: string; episode_id: string }>;
+  for (const row of takeRows) {
+    const abs = path.isAbsolute(row.rel_file_path)
+      ? row.rel_file_path
+      : path.join(getEpisodeDir(row, row.episode_id), row.rel_file_path);
+    if (normFsPath(abs) === targetNorm) return true;
+  }
+
+  const ticketRows = db
+    .prepare("SELECT snapshot_path FROM review_tickets WHERE snapshot_path IS NOT NULL AND snapshot_path != ''")
+    .all() as Array<{ snapshot_path: string }>;
+  for (const row of ticketRows) {
+    if (normFsPath(row.snapshot_path) === targetNorm) return true;
+  }
+
   return false;
 }
 

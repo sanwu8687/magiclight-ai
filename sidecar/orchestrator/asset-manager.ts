@@ -1,22 +1,42 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
+import { getFfmpegBinary } from "./auto-editor.js";
 import type { StudioDb } from "./db.js";
 import {
   computeFileMd5,
   computeStringMd5,
   getEpisodeDir,
   getProjectDir,
+  invalidateEpisodeDirtyCache,
   recomputeEpisodeDirtyState,
 } from "./fingerprint.js";
 import { sseHub } from "./sse.js";
 import { resolveEpisodeFile } from "./episode-files.js";
 import { loadStudioSettings } from "./studio-settings.js";
-import type { AssetCategory, AssetRow, EpisodeRow, ProjectRow } from "./types.js";
+import type {
+  AssetCategory,
+  AssetLayer,
+  AssetRow,
+  CreativeBlueprint,
+  CreativeSourceType,
+  DrawGroupRow,
+  EpisodeRow,
+  ProjectRow,
+  VideoTakeRow,
+  WorkspaceMode,
+} from "./types.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface CreateProjectInput {
   project_code: string;
   project_name: string;
   nas_root_path: string;
+  workspace_mode?: WorkspaceMode;
+  default_category?: string;
   aspect_ratio?: string;
   resolution?: string;
   fps?: number;
@@ -25,6 +45,17 @@ export interface CreateProjectInput {
   default_takes_per_group?: number;
   credit_ceiling_per_take?: number;
   total_episodes?: number;
+}
+
+export function inferAssetLayer(
+  category: AssetCategory,
+  opts?: { explicitLayer?: AssetLayer; remixMode?: string | null; parentAssetUids?: string[] },
+): AssetLayer {
+  if (opts?.explicitLayer) return opts.explicitLayer;
+  if (category === "style_ref" || category === "audio_bgm") return "recipe";
+  if (category === "keyframe" || category === "video_frame" || category === "patch_anchor") return "derived";
+  if (opts?.remixMode || (opts?.parentAssetUids && opts.parentAssetUids.length > 0)) return "derived";
+  return "master";
 }
 
 export function ensureEpisodeDirs(projectDir: string, episodeId: string): string {
@@ -54,15 +85,21 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
   const name = input.project_name.trim() || code;
   const nasRoot = path.resolve((input.nas_root_path || defaults.defaultNasRoot).trim());
 
+  const workspaceMode: WorkspaceMode = input.workspace_mode === "creative" ? "creative" : "drama";
+  const defaultCategory =
+    input.default_category?.trim() || (workspaceMode === "creative" ? "drama_promo" : "drama_series");
+
   const project: ProjectRow = {
     project_code: code,
     project_name: name,
     nas_root_path: nasRoot,
+    workspace_mode: workspaceMode,
+    default_category: defaultCategory,
     aspect_ratio: input.aspect_ratio || defaults.defaultAspectRatio || "9:16",
-    resolution: input.resolution || defaults.defaultResolution || "720P",
+    resolution: input.resolution || defaults.defaultResolution || "480P",
     fps: input.fps || 25,
     default_capacity: input.default_capacity === 15 ? 15 : input.default_capacity === 30 ? 30 : defaults.defaultCapacity,
-    default_model: input.default_model || defaults.defaultVideoModel || "seedance_2.5",
+    default_model: input.default_model || defaults.defaultVideoModel || "dreamina_happywan",
     default_takes_per_group: input.default_takes_per_group || defaults.defaultTakesPerGroup || 1,
     credit_ceiling_per_take: input.credit_ceiling_per_take || defaults.creditCeilingPerTake || 300,
     status: "IN_PRODUCTION",
@@ -71,9 +108,19 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
   };
 
   const projectDir = getProjectDir(project);
-  fs.mkdirSync(path.join(projectDir, "00_global_assets", "characters"), { recursive: true });
-  fs.mkdirSync(path.join(projectDir, "00_global_assets", "scenes"), { recursive: true });
-  fs.mkdirSync(path.join(projectDir, "00_global_assets", "props"), { recursive: true });
+  for (const sub of [
+    "characters",
+    "products",
+    "scenes",
+    "props",
+    "styles",
+    "remixed",
+    "keyframes",
+    "frames",
+    "audio",
+  ]) {
+    fs.mkdirSync(path.join(projectDir, "00_global_assets", sub), { recursive: true });
+  }
   fs.mkdirSync(path.join(projectDir, "episodes"), { recursive: true });
 
   fs.writeFileSync(
@@ -81,7 +128,7 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
     JSON.stringify(
       {
         ...project,
-        total_episodes: input.total_episodes || 1,
+        total_episodes: workspaceMode === "creative" ? input.total_episodes ?? 0 : input.total_episodes || 1,
         skill_package: "script-to-seedance-25-multi",
       },
       null,
@@ -92,12 +139,15 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
 
   db.prepare(
     `INSERT INTO projects (
-      project_code, project_name, nas_root_path, aspect_ratio, resolution, fps,
-      default_capacity, default_model, default_takes_per_group, credit_ceiling_per_take, status
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      project_code, project_name, nas_root_path, workspace_mode, default_category,
+      aspect_ratio, resolution, fps, default_capacity, default_model,
+      default_takes_per_group, credit_ceiling_per_take, status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(project_code) DO UPDATE SET
       project_name=excluded.project_name,
       nas_root_path=excluded.nas_root_path,
+      workspace_mode=excluded.workspace_mode,
+      default_category=excluded.default_category,
       aspect_ratio=excluded.aspect_ratio,
       resolution=excluded.resolution,
       fps=excluded.fps,
@@ -110,6 +160,8 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
     project.project_code,
     project.project_name,
     project.nas_root_path,
+    project.workspace_mode,
+    project.default_category,
     project.aspect_ratio,
     project.resolution,
     project.fps,
@@ -120,14 +172,27 @@ export function createProject(db: StudioDb, input: CreateProjectInput): {
     project.status,
   );
 
-  const totalEps = Math.max(1, Math.min(200, input.total_episodes || 1));
+  const totalEps =
+    workspaceMode === "creative"
+      ? Math.max(0, Math.min(200, input.total_episodes ?? 0))
+      : Math.max(1, Math.min(200, input.total_episodes || 1));
   for (let i = 1; i <= totalEps; i += 1) {
-    const epId = `EP${String(i).padStart(2, "0")}`;
+    const epId = workspaceMode === "creative" ? `CR${String(i).padStart(2, "0")}` : `EP${String(i).padStart(2, "0")}`;
     const epUid = `${code}_${epId}`;
     ensureEpisodeDirs(projectDir, epId);
     db.prepare(
-      `INSERT OR IGNORE INTO episodes (ep_uid, project_code, episode_id, episode_num) VALUES (?, ?, ?, ?)`,
-    ).run(epUid, code, epId, i);
+      `INSERT OR IGNORE INTO episodes (
+        ep_uid, project_code, episode_id, episode_num, category_id, source_type, current_gate
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      epUid,
+      code,
+      epId,
+      i,
+      defaultCategory,
+      workspaceMode === "creative" ? "MANUAL_BRIEF" : "DRAMA_EPISODE",
+      workspaceMode === "creative" ? "STAGE_1_ASSETS_LOCKED" : "STAGE_0_INIT",
+    );
   }
 
   // Scan existing files in 00_global_assets if mounting an existing folder
@@ -215,10 +280,16 @@ export function syncGlobalAssetsFromDisk(
   if (!proj) return [];
   const projectDir = getProjectDir(proj);
   const globalDir = path.join(projectDir, "00_global_assets");
-  const categories: Array<{ folder: string; category: AssetCategory }> = [
-    { folder: "characters", category: "character" },
-    { folder: "scenes", category: "scene" },
-    { folder: "props", category: "prop" },
+  const categories: Array<{ folder: string; category: AssetCategory; layer: AssetLayer; exts: RegExp }> = [
+    { folder: "characters", category: "character", layer: "master", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "products", category: "product", layer: "master", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "scenes", category: "scene", layer: "master", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "props", category: "prop", layer: "master", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "styles", category: "style_ref", layer: "recipe", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "remixed", category: "character", layer: "derived", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "keyframes", category: "keyframe", layer: "derived", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "frames", category: "video_frame", layer: "derived", exts: /\.(png|jpe?g|webp)$/i },
+    { folder: "audio", category: "audio_bgm", layer: "recipe", exts: /\.(mp3|wav|m4a|aac|flac)$/i },
   ];
 
   const existing = db
@@ -228,8 +299,8 @@ export function syncGlobalAssetsFromDisk(
 
   const runSync = db.transaction(() => {
     const stmtUpsert = db.prepare(
-      `INSERT INTO assets (asset_uid, project_code, episode_id, category, tag_name, script_alias, rel_path, file_md5, status)
-       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, 'READY')
+      `INSERT INTO assets (asset_uid, project_code, episode_id, category, asset_layer, tag_name, script_alias, rel_path, file_md5, status)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 'READY')
        ON CONFLICT(asset_uid) DO UPDATE SET
          rel_path=excluded.rel_path,
          file_md5=excluded.file_md5,
@@ -237,11 +308,11 @@ export function syncGlobalAssetsFromDisk(
          updated_at=CURRENT_TIMESTAMP`,
     );
 
-    for (const { folder, category } of categories) {
+    for (const { folder, category, layer, exts } of categories) {
       const dir = path.join(globalDir, folder);
       if (!fs.existsSync(dir)) continue;
       for (const file of fs.readdirSync(dir)) {
-        if (!/\.(png|jpe?g|webp)$/i.test(file)) continue;
+        if (!exts.test(file)) continue;
         const absPath = path.join(dir, file);
         const stem = path.basename(file, path.extname(file));
         const tagName = `@${stem}`;
@@ -252,7 +323,7 @@ export function syncGlobalAssetsFromDisk(
         if (prev && prev.rel_path === relPath && prev.file_md5 === md5 && prev.status === "READY") {
           continue;
         }
-        stmtUpsert.run(assetUid, projectCode, category, tagName, stem.split("_")[0], relPath, md5);
+        stmtUpsert.run(assetUid, projectCode, category, layer, tagName, stem.split("_")[0], relPath, md5);
       }
     }
   });
@@ -270,12 +341,29 @@ export interface RegisterAssetInput {
   project_code: string;
   episode_id?: string | null;
   category: AssetCategory;
+  asset_layer?: AssetLayer;
+  parent_asset_uids?: string[];
+  remix_mode?: string | null;
+  remix_prompt?: string | null;
   tag_name?: string;
   script_alias?: string;
   voice_profile?: string;
   filename: string;
   base64Data?: string;
   sourceFilePath?: string;
+}
+
+function getAssetSubfolder(category: AssetCategory, assetLayer: AssetLayer): string {
+  if (category === "patch_anchor") return "patches";
+  if (category === "keyframe") return "keyframes";
+  if (category === "video_frame") return "frames";
+  if (category === "style_ref") return "styles";
+  if (category === "audio_bgm") return "audio";
+  if (assetLayer === "derived") return "remixed";
+  if (category === "product") return "products";
+  if (category === "scene") return "scenes";
+  if (category === "prop") return "props";
+  return "characters";
 }
 
 export function registerAssetFile(db: StudioDb, input: RegisterAssetInput): {
@@ -292,17 +380,19 @@ export function registerAssetFile(db: StudioDb, input: RegisterAssetInput): {
     ? input.tag_name.replace(/^@/, "").replace(/[<>:"/\\|?*]+/g, "_").trim()
     : rawStem;
   const tagName = `@${stem}`;
-  const subFolder =
-    input.category === "character"
-      ? "characters"
-      : input.category === "scene"
-        ? "scenes"
-        : input.category === "patch_anchor"
-          ? "patches"
-          : "props";
+  const assetLayer = inferAssetLayer(input.category, {
+    explicitLayer: input.asset_layer,
+    remixMode: input.remix_mode,
+    parentAssetUids: input.parent_asset_uids,
+  });
+  const subFolder = getAssetSubfolder(input.category, assetLayer);
 
   const targetDir = input.episode_id
-    ? path.join(getEpisodeDir(proj, input.episode_id), "02_assets", subFolder === "patches" ? "patches" : "")
+    ? path.join(
+        getEpisodeDir(proj, input.episode_id),
+        "02_assets",
+        subFolder === "patches" || subFolder === "keyframes" || subFolder === "frames" ? subFolder : "",
+      )
     : path.join(projectDir, "00_global_assets", subFolder);
   fs.mkdirSync(targetDir, { recursive: true });
   const targetAbs = path.join(targetDir, `${stem}${ext}`);
@@ -322,28 +412,41 @@ export function registerAssetFile(db: StudioDb, input: RegisterAssetInput): {
   const relPath = path.relative(projectDir, targetAbs).replace(/\\/g, "/");
   const scope = input.episode_id ? input.episode_id : "GLOBAL";
   const assetUid = `${input.project_code}_${scope}_${stem}`;
+  const parentsJson = JSON.stringify(input.parent_asset_uids || []);
 
   db.prepare(
-    `INSERT INTO assets (asset_uid, project_code, episode_id, category, tag_name, script_alias, voice_profile, rel_path, file_md5, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY')
+    `INSERT INTO assets (
+       asset_uid, project_code, episode_id, category, asset_layer, tag_name,
+       script_alias, voice_profile, rel_path, file_md5, status,
+       parent_asset_uids, remix_mode, remix_prompt
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?, ?, ?)
      ON CONFLICT(asset_uid) DO UPDATE SET
        category=excluded.category,
+       asset_layer=excluded.asset_layer,
        script_alias=COALESCE(excluded.script_alias, assets.script_alias),
        voice_profile=COALESCE(excluded.voice_profile, assets.voice_profile),
        rel_path=excluded.rel_path,
        file_md5=excluded.file_md5,
        status='READY',
+       parent_asset_uids=CASE WHEN excluded.parent_asset_uids != '[]' THEN excluded.parent_asset_uids ELSE assets.parent_asset_uids END,
+       remix_mode=COALESCE(excluded.remix_mode, assets.remix_mode),
+       remix_prompt=COALESCE(excluded.remix_prompt, assets.remix_prompt),
        updated_at=CURRENT_TIMESTAMP`,
   ).run(
     assetUid,
     input.project_code,
     input.episode_id || null,
     input.category,
+    assetLayer,
     tagName,
     input.script_alias || stem.split("_")[0],
     input.voice_profile || null,
     relPath,
     md5,
+    parentsJson,
+    input.remix_mode || null,
+    input.remix_prompt || null,
   );
 
   // Recompute dirty state across affected episodes
@@ -364,6 +467,7 @@ export function registerAssetFile(db: StudioDb, input: RegisterAssetInput): {
   }
 
   const asset = db.prepare("SELECT * FROM assets WHERE asset_uid = ?").get(assetUid) as AssetRow;
+  invalidateGlobalAssetsCache(input.project_code);
   sseHub.broadcast("asset:updated", asset);
   return { asset, affectedUnits };
 }
@@ -606,9 +710,22 @@ export function writeEpisodeManifest(db: StudioDb, epUid: string): string {
 
   const projectDir = getProjectDir(proj);
   const epDir = ensureEpisodeDirs(projectDir, ep.episode_id);
-  const epAssets = db
-    .prepare("SELECT * FROM assets WHERE project_code = ? AND episode_id = ? ORDER BY category, tag_name")
-    .all(proj.project_code, ep.episode_id) as AssetRow[];
+  const includeGlobal = proj.workspace_mode === "creative" || (Boolean(ep.source_type) && ep.source_type !== "DRAMA_EPISODE");
+  const rawAssets = includeGlobal
+    ? (db
+        .prepare("SELECT * FROM assets WHERE project_code = ? AND (episode_id = ? OR episode_id IS NULL) ORDER BY category, tag_name")
+        .all(proj.project_code, ep.episode_id) as AssetRow[])
+    : (db
+        .prepare("SELECT * FROM assets WHERE project_code = ? AND episode_id = ? ORDER BY category, tag_name")
+        .all(proj.project_code, ep.episode_id) as AssetRow[]);
+
+  const dedupMap = new Map<string, AssetRow>();
+  for (const a of rawAssets) {
+    if (!dedupMap.has(a.tag_name) || a.episode_id !== null) {
+      dedupMap.set(a.tag_name, a);
+    }
+  }
+  const epAssets = [...dedupMap.values()];
 
   const manifestEntries = epAssets
     .filter((a) => a.status === "READY" && a.rel_path)
@@ -735,19 +852,18 @@ export interface LinkExternalAssetsResult {
   linkedGlobalCount: number;
   linkedEpisodeCount: number;
   episodesTouched: string[];
+  categoryCounts: Record<string, number>;
 }
 
 function mapCategoryFolderName(folderName: string): AssetCategory | null {
-  const lower = folderName.trim().toLowerCase();
-  if (lower === "人物" || lower === "角色" || lower === "characters" || lower === "character") {
-    return "character";
-  }
-  if (lower === "场景" || lower === "scenes" || lower === "scene") {
-    return "scene";
-  }
-  if (lower === "道具" || lower === "props" || lower === "prop") {
-    return "prop";
-  }
+  const s = folderName.trim();
+  if (!s) return null;
+  if (/人物|角色|模特|演员|主角|character|char|actor|model/i.test(s)) return "character";
+  if (/商品|产品|主图|货品|单品|product|sku|goods/i.test(s)) return "product";
+  if (/场景|背景|环境|地点|scene|bg|background|env/i.test(s)) return "scene";
+  if (/道具|物品|配饰|prop|item/i.test(s)) return "prop";
+  if (/风格|画风|色调|参考图|style|mood|ref/i.test(s)) return "style_ref";
+  if (/首尾帧|首帧|尾帧|定帧|keyframe/i.test(s)) return "keyframe";
   return null;
 }
 
@@ -763,6 +879,7 @@ export function linkExternalAssetsDir(
   db: StudioDb,
   projectCode: string,
   externalDir: string,
+  opts?: { defaultCategory?: AssetCategory | "auto"; recursive?: boolean },
 ): LinkExternalAssetsResult {
   const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(projectCode) as ProjectRow | undefined;
   if (!proj) throw new Error(`未找到项目 ${projectCode}`);
@@ -774,30 +891,29 @@ export function linkExternalAssetsDir(
     throw new Error(`目录不存在或不可访问: ${absDir}`);
   }
 
+  const forcedCategory = opts?.defaultCategory && opts.defaultCategory !== "auto" ? opts.defaultCategory : null;
+  const rootCategory: AssetCategory = forcedCategory || mapCategoryFolderName(path.basename(absDir)) || "character";
+  const recursive = opts?.recursive !== false;
+
   const entries = fs.readdirSync(absDir, { withFileTypes: true });
   const episodeDirs: Array<{ epId: string; dirPath: string }> = [];
-  const flatCategoryDirs: Array<{ category: AssetCategory; dirPath: string }> = [];
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
     const epId = parseEpisodeFolderId(entry.name);
     if (epId) {
       episodeDirs.push({ epId, dirPath: path.join(absDir, entry.name) });
-      continue;
-    }
-    const cat = mapCategoryFolderName(entry.name);
-    if (cat) {
-      flatCategoryDirs.push({ category: cat, dirPath: path.join(absDir, entry.name) });
     }
   }
 
   episodeDirs.sort((a, b) => a.epId.localeCompare(b.epId));
 
   const upsertStmt = db.prepare(
-    `INSERT INTO assets (asset_uid, project_code, episode_id, category, tag_name, script_alias, rel_path, file_md5, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'READY')
+    `INSERT INTO assets (asset_uid, project_code, episode_id, category, asset_layer, tag_name, script_alias, rel_path, file_md5, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY')
      ON CONFLICT(asset_uid) DO UPDATE SET
        category = excluded.category,
+       asset_layer = excluded.asset_layer,
        tag_name = excluded.tag_name,
        script_alias = COALESCE(excluded.script_alias, assets.script_alias),
        rel_path = excluded.rel_path,
@@ -813,6 +929,7 @@ export function linkExternalAssetsDir(
 
   const globalLinkedTags = new Set<string>();
   const touchedEpIds = new Set<string>();
+  const categoryCounts: Record<string, number> = {};
   let linkedEpisodeCount = 0;
 
   const linkImageFile = (filePath: string, category: AssetCategory, epId: string | null) => {
@@ -822,45 +939,49 @@ export function linkExternalAssetsDir(
     const tagName = `@${stem}`;
     const scriptAlias = stem.split(/[-_]/)[0].trim() || stem;
     const md5 = computeFileMd5(filePath);
+    const layer = inferAssetLayer(category);
 
-    upsertStmt.run(`${projectCode}_GLOBAL_${stem}`, projectCode, null, category, tagName, scriptAlias, filePath, md5);
-    globalLinkedTags.add(tagName);
+    upsertStmt.run(`${projectCode}_GLOBAL_${stem}`, projectCode, null, category, layer, tagName, scriptAlias, filePath, md5);
+    if (!globalLinkedTags.has(tagName)) {
+      globalLinkedTags.add(tagName);
+      categoryCounts[category] = (categoryCounts[category] || 0) + 1;
+    }
 
     if (epId) {
-      upsertStmt.run(`${projectCode}_${epId}_${stem}`, projectCode, epId, category, tagName, scriptAlias, filePath, md5);
+      upsertStmt.run(`${projectCode}_${epId}_${stem}`, projectCode, epId, category, layer, tagName, scriptAlias, filePath, md5);
       cleanupMissingStmt.run(projectCode, epId, stem, scriptAlias, tagName, `@${scriptAlias}`);
       touchedEpIds.add(epId);
       linkedEpisodeCount += 1;
     }
   };
 
-  const scanImagesInDir = (dirPath: string, category: AssetCategory, epId: string | null) => {
-    for (const item of fs.readdirSync(dirPath, { withFileTypes: true })) {
-      if (!item.isFile() || !/\.(png|jpe?g|webp)$/i.test(item.name)) continue;
-      linkImageFile(path.join(dirPath, item.name), category, epId);
+  const scanImagesRecursive = (dirPath: string, activeCategory: AssetCategory, epId: string | null) => {
+    let dirEntries: fs.Dirent[] = [];
+    try {
+      dirEntries = fs.readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const item of dirEntries) {
+      if (item.name.startsWith(".")) continue;
+      const fullPath = path.join(dirPath, item.name);
+      if (item.isDirectory()) {
+        if (!recursive) continue;
+        const nextCat = forcedCategory || mapCategoryFolderName(item.name) || activeCategory;
+        scanImagesRecursive(fullPath, nextCat, epId);
+      } else if (item.isFile() && /\.(png|jpe?g|webp)$/i.test(item.name)) {
+        linkImageFile(fullPath, activeCategory, epId);
+      }
     }
   };
 
   const runTx = db.transaction(() => {
     if (episodeDirs.length > 0) {
       for (const epEntry of episodeDirs) {
-        for (const sub of fs.readdirSync(epEntry.dirPath, { withFileTypes: true })) {
-          if (sub.isDirectory()) {
-            const cat = mapCategoryFolderName(sub.name);
-            if (cat) {
-              scanImagesInDir(path.join(epEntry.dirPath, sub.name), cat, epEntry.epId);
-            }
-          } else if (sub.isFile() && /\.(png|jpe?g|webp)$/i.test(sub.name)) {
-            linkImageFile(path.join(epEntry.dirPath, sub.name), "character", epEntry.epId);
-          }
-        }
-      }
-    } else if (flatCategoryDirs.length > 0) {
-      for (const dirEntry of flatCategoryDirs) {
-        scanImagesInDir(dirEntry.dirPath, dirEntry.category, null);
+        scanImagesRecursive(epEntry.dirPath, rootCategory, epEntry.epId);
       }
     } else {
-      scanImagesInDir(absDir, "character", null);
+      scanImagesRecursive(absDir, rootCategory, null);
     }
   });
   runTx();
@@ -887,11 +1008,363 @@ export function linkExternalAssetsDir(
     }
   }
 
+  invalidateGlobalAssetsCache(projectCode);
   sseHub.broadcast("asset:updated", { project_code: projectCode, externalDir: absDir });
   return {
     externalDir: absDir,
     linkedGlobalCount: globalLinkedTags.size,
     linkedEpisodeCount,
     episodesTouched: [...touchedEpIds].sort(),
+    categoryCounts,
   };
+}
+
+export function deleteAssetRecord(db: StudioDb, assetUid: string): { ok: true; asset_uid: string; deleted: number } {
+  const row = db.prepare("SELECT asset_uid, project_code FROM assets WHERE asset_uid = ?").get(assetUid) as
+    | { asset_uid: string; project_code: string }
+    | undefined;
+  if (!row) throw new Error(`未找到资产 ${assetUid}`);
+  const info = db.prepare("DELETE FROM assets WHERE asset_uid = ?").run(assetUid);
+  invalidateGlobalAssetsCache(row.project_code);
+  sseHub.broadcast("asset:updated", { project_code: row.project_code, deletedAssetUid: assetUid });
+  return { ok: true, asset_uid: assetUid, deleted: info.changes };
+}
+
+export function batchDeleteAssetRecords(
+  db: StudioDb,
+  projectCode: string,
+  assetUids: string[],
+): { ok: true; deleted: number } {
+  const uniqueUids = [...new Set(assetUids.map((u) => u.trim()).filter(Boolean))];
+  if (uniqueUids.length === 0) return { ok: true, deleted: 0 };
+  const delStmt = db.prepare("DELETE FROM assets WHERE asset_uid = ? AND project_code = ?");
+  let deleted = 0;
+  const runTx = db.transaction(() => {
+    for (const uid of uniqueUids) {
+      const info = delStmt.run(uid, projectCode);
+      deleted += info.changes;
+    }
+  });
+  runTx();
+  invalidateGlobalAssetsCache(projectCode);
+  sseHub.broadcast("asset:updated", { project_code: projectCode, deletedCount: deleted });
+  return { ok: true, deleted };
+}
+
+export interface CreateCreativeInput {
+  title: string;
+  category_id?: string;
+  source_type?: CreativeSourceType;
+  brief_text?: string;
+  source_video_path?: string | null;
+  template_id?: string | null;
+  blueprint?: CreativeBlueprint | null;
+}
+
+export function createCreativeItem(
+  db: StudioDb,
+  projectCode: string,
+  input: CreateCreativeInput,
+): EpisodeRow {
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(projectCode) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${projectCode}`);
+
+  const projectDir = getProjectDir(proj);
+  const maxRow = db
+    .prepare("SELECT COALESCE(MAX(episode_num), 0) AS max_num FROM episodes WHERE project_code = ?")
+    .get(projectCode) as { max_num: number };
+  let num = (maxRow?.max_num || 0) + 1;
+  let episodeId = `CR${String(num).padStart(2, "0")}`;
+  let epUid = `${projectCode}_${episodeId}`;
+  while (db.prepare("SELECT 1 FROM episodes WHERE ep_uid = ?").get(epUid)) {
+    num += 1;
+    episodeId = `CR${String(num).padStart(2, "0")}`;
+    epUid = `${projectCode}_${episodeId}`;
+  }
+
+  const epDir = ensureEpisodeDirs(projectDir, episodeId);
+  const categoryId = input.category_id?.trim() || proj.default_category || "drama_promo";
+  const sourceType: CreativeSourceType = input.source_type || "MANUAL_BRIEF";
+  const title = input.title?.trim() || `创意作品 ${episodeId}`;
+  const briefText = input.brief_text?.trim() || "";
+  let scriptMd5: string | null = null;
+  let scriptWordCount = 0;
+
+  if (briefText) {
+    const scriptPath = resolveEpisodeFile(epDir, episodeId, "script");
+    fs.writeFileSync(scriptPath, briefText, "utf-8");
+    scriptMd5 = computeStringMd5(briefText);
+    scriptWordCount = briefText.length;
+  }
+
+  const blueprintJson = input.blueprint
+    ? JSON.stringify(input.blueprint)
+    : JSON.stringify({
+        category_id: categoryId,
+        source_type: sourceType,
+        title,
+        hook: "",
+        style_dna: "",
+        brief_text: briefText,
+        beats: [],
+      } satisfies CreativeBlueprint);
+
+  db.prepare(
+    `INSERT INTO episodes (
+       ep_uid, project_code, episode_id, episode_num, title, category_id,
+       source_type, source_video_path, blueprint_json, template_id,
+       script_md5, script_word_count, current_gate
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'STAGE_1_ASSETS_LOCKED')`,
+  ).run(
+    epUid,
+    projectCode,
+    episodeId,
+    num,
+    title,
+    categoryId,
+    sourceType,
+    input.source_video_path || null,
+    blueprintJson,
+    input.template_id || null,
+    scriptMd5,
+    scriptWordCount,
+  );
+
+  const created = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(epUid) as EpisodeRow;
+  sseHub.broadcast("episodes:updated", { project_code: projectCode, ep_uid: epUid });
+  return created;
+}
+
+export interface UpdateProjectInput {
+  project_name?: string;
+  default_category?: string;
+  aspect_ratio?: string;
+  resolution?: string;
+  fps?: number;
+  default_capacity?: 15 | 30;
+  default_model?: string;
+  default_takes_per_group?: number;
+  credit_ceiling_per_take?: number;
+  status?: "PREPARING" | "IN_PRODUCTION" | "POST_FINISHING" | "ARCHIVED";
+}
+
+export function updateProject(
+  db: StudioDb,
+  projectCode: string,
+  input: UpdateProjectInput,
+): { project: ProjectRow; projectDir: string } {
+  const existing = db
+    .prepare("SELECT * FROM projects WHERE project_code = ?")
+    .get(projectCode) as ProjectRow | undefined;
+  if (!existing) throw new Error(`未找到项目 ${projectCode}`);
+
+  const nextName = (input.project_name ?? existing.project_name).trim();
+  if (!nextName) throw new Error("项目名称不能为空");
+
+  const nextDefaultCategory = (input.default_category ?? existing.default_category).trim() || existing.default_category;
+  const nextAspect = (input.aspect_ratio ?? existing.aspect_ratio).trim() || existing.aspect_ratio;
+  const nextResolution = (input.resolution ?? existing.resolution).trim() || existing.resolution;
+  const nextFps = typeof input.fps === "number" && input.fps > 0 ? input.fps : existing.fps;
+  const nextCap: 15 | 30 =
+    input.default_capacity === 15 ? 15 : input.default_capacity === 30 ? 30 : existing.default_capacity;
+  const nextModel = (input.default_model ?? existing.default_model).trim() || existing.default_model;
+  const nextTakes =
+    typeof input.default_takes_per_group === "number" && input.default_takes_per_group > 0
+      ? Math.round(input.default_takes_per_group)
+      : existing.default_takes_per_group;
+  const nextCeiling =
+    typeof input.credit_ceiling_per_take === "number" && input.credit_ceiling_per_take >= 0
+      ? Math.round(input.credit_ceiling_per_take)
+      : existing.credit_ceiling_per_take;
+  const nextStatus = input.status ?? existing.status;
+
+  const oldDir = getProjectDir(existing);
+  const nextNasRoot =
+    path.basename(existing.nas_root_path) === path.basename(oldDir)
+      ? path.dirname(existing.nas_root_path)
+      : existing.nas_root_path;
+  const nextDir = getProjectDir({
+    nas_root_path: nextNasRoot,
+    project_code: existing.project_code,
+    project_name: nextName,
+  });
+
+  if (oldDir !== nextDir && fs.existsSync(oldDir)) {
+    if (fs.existsSync(nextDir)) {
+      throw new Error(`目标项目目录已存在，无法重命名: ${nextDir}`);
+    }
+    try {
+      fs.renameSync(oldDir, nextDir);
+    } catch (err) {
+      throw new Error(
+        `重命名项目目录失败（请确认目录未被其他程序占用）: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  db.prepare(
+    `UPDATE projects SET
+       project_name = ?,
+       nas_root_path = ?,
+       default_category = ?,
+       aspect_ratio = ?,
+       resolution = ?,
+       fps = ?,
+       default_capacity = ?,
+       default_model = ?,
+       default_takes_per_group = ?,
+       credit_ceiling_per_take = ?,
+       status = ?,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE project_code = ?`,
+  ).run(
+    nextName,
+    nextNasRoot,
+    nextDefaultCategory,
+    nextAspect,
+    nextResolution,
+    nextFps,
+    nextCap,
+    nextModel,
+    nextTakes,
+    nextCeiling,
+    nextStatus,
+    projectCode,
+  );
+
+  const saved = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(projectCode) as ProjectRow;
+  if (fs.existsSync(nextDir)) {
+    const metaPath = path.join(nextDir, "project_meta.json");
+    let prevMeta: Record<string, unknown> = {};
+    if (fs.existsSync(metaPath)) {
+      try {
+        prevMeta = JSON.parse(fs.readFileSync(metaPath, "utf-8")) as Record<string, unknown>;
+      } catch {
+        prevMeta = {};
+      }
+    }
+    fs.writeFileSync(metaPath, JSON.stringify({ ...prevMeta, ...saved }, null, 2), "utf-8");
+  }
+
+  invalidateGlobalAssetsCache(projectCode);
+  sseHub.broadcast("project:updated", saved);
+  return { project: saved, projectDir: nextDir };
+}
+
+export function deleteProject(
+  db: StudioDb,
+  projectCode: string,
+  opts?: { deleteFiles?: boolean },
+): { ok: true; project_code: string; deleted_files: boolean; project_dir: string } {
+  const proj = db
+    .prepare("SELECT * FROM projects WHERE project_code = ?")
+    .get(projectCode) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${projectCode}`);
+
+  const projectDir = getProjectDir(proj);
+  const runTx = db.transaction(() => {
+    db.prepare(
+      "DELETE FROM jobs WHERE ep_uid IN (SELECT ep_uid FROM episodes WHERE project_code = ?)",
+    ).run(projectCode);
+    db.prepare("DELETE FROM projects WHERE project_code = ?").run(projectCode);
+  });
+  runTx();
+
+  let deletedFiles = false;
+  if (opts?.deleteFiles && fs.existsSync(projectDir)) {
+    const parent = path.dirname(projectDir);
+    if (parent && parent !== projectDir) {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+      deletedFiles = !fs.existsSync(projectDir);
+    }
+  }
+
+  invalidateGlobalAssetsCache(projectCode);
+  invalidateEpisodeDirtyCache();
+  sseHub.broadcast("project:deleted", { project_code: projectCode });
+  return { ok: true, project_code: projectCode, deleted_files: deletedFiles, project_dir: projectDir };
+}
+
+export async function harvestFrameFromTake(
+  db: StudioDb,
+  takeUid: string,
+  opts?: {
+    timecodeSec?: number;
+    tagName?: string;
+    category?: AssetCategory;
+    scope?: "global" | "episode";
+  },
+): Promise<{ asset: AssetRow; timecodeSec: number }> {
+  const take = db.prepare("SELECT * FROM video_takes WHERE take_uid = ?").get(takeUid) as VideoTakeRow | undefined;
+  if (!take || !take.rel_file_path) {
+    throw new Error(`未找到成片 Take ${takeUid} 或视频尚未落盘`);
+  }
+  const group = db.prepare("SELECT * FROM draw_groups WHERE group_uid = ?").get(take.group_uid) as DrawGroupRow | undefined;
+  if (!group) throw new Error(`未找到所属单元 ${take.group_uid}`);
+  const ep = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(group.ep_uid) as EpisodeRow | undefined;
+  if (!ep) throw new Error(`未找到创意单/分集 ${group.ep_uid}`);
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(ep.project_code) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${ep.project_code}`);
+
+  const epDir = getEpisodeDir(proj, ep.episode_id);
+  const absMp4 = path.isAbsolute(take.rel_file_path)
+    ? take.rel_file_path
+    : path.join(epDir, take.rel_file_path);
+  if (!fs.existsSync(absMp4)) {
+    throw new Error(`视频文件不存在: ${absMp4}`);
+  }
+
+  const maxDur = Math.max(0.5, take.actual_duration_sec || group.seconds || 4);
+  const targetSec =
+    typeof opts?.timecodeSec === "number" && Number.isFinite(opts.timecodeSec) && opts.timecodeSec >= 0
+      ? Math.min(Math.max(0, opts.timecodeSec), Math.max(0.1, maxDur - 0.1))
+      : Math.min(Math.max(0.15, maxDur * 0.5), Math.max(0.15, maxDur - 0.1));
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "opentake_harvest_"));
+  const stem = (opts?.tagName || `${ep.episode_id}_${group.gid}_T${take.take_num}_截帧_${Date.now().toString().slice(-4)}`)
+    .replace(/^@/, "")
+    .replace(/[<>:"/\\|?*]+/g, "_")
+    .trim();
+  const outPng = path.join(tmpDir, `${stem}.png`);
+
+  try {
+    const ff = getFfmpegBinary();
+    await execFileAsync(
+      ff,
+      [
+        "-y",
+        "-loglevel",
+        "error",
+        "-ss",
+        targetSec.toFixed(2),
+        "-i",
+        absMp4,
+        "-frames:v",
+        "1",
+        outPng,
+      ],
+      { timeout: 20_000, windowsHide: true },
+    );
+    if (!fs.existsSync(outPng)) {
+      throw new Error("FFmpeg 截帧未生成图像文件");
+    }
+
+    const scope = opts?.scope === "episode" ? ep.episode_id : null;
+    const category: AssetCategory = opts?.category || "video_frame";
+    const reg = registerAssetFile(db, {
+      project_code: proj.project_code,
+      episode_id: scope,
+      category,
+      asset_layer: "derived",
+      remix_mode: "take_harvest",
+      remix_prompt: `截自 ${takeUid} @${targetSec.toFixed(2)}s`,
+      tag_name: `@${stem}`,
+      script_alias: stem,
+      filename: `${stem}.png`,
+      sourceFilePath: outPng,
+    });
+    return { asset: reg.asset, timecodeSec: Number(targetSec.toFixed(2)) };
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }

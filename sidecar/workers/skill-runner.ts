@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { writeEpisodeManifest } from "../orchestrator/asset-manager.js";
 import { resolveEpisodeFile } from "../orchestrator/episode-files.js";
-import { getRepoRoot, type StudioDb } from "../orchestrator/db.js";
+import { getRepoRoot, resolveBundledSkillDir, type StudioDb } from "../orchestrator/db.js";
 import { parseDraftMarkdown, retimeGroupPrompt } from "../orchestrator/draft-parser.js";
 import {
   computeDrawHash,
@@ -14,6 +14,7 @@ import {
   writeEpisodeStateSnapshot,
 } from "../orchestrator/fingerprint.js";
 import { getLlmSnapshot, resolveAntigravityBinary, resolveProviderSecret } from "../orchestrator/llm-discovery.js";
+import { resolveEffectiveCodexModel } from "../orchestrator/studio-settings.js";
 import { sseHub } from "../orchestrator/sse.js";
 import type {
   AssetRow,
@@ -48,12 +49,12 @@ export interface RunStoryboardOptions {
   jobId?: string;
 }
 
-function loadStoryboardSkillTexts(): {
+export function loadStoryboardSkillTexts(): {
   storyboard: string;
   promptTemplate: string;
   directingPacing: string;
 } {
-  const skillDir = path.join(getRepoRoot(), "skills", "script-to-seedance-25-multi");
+  const skillDir = resolveBundledSkillDir("script-to-seedance-25-multi");
   return {
     storyboard: fs.readFileSync(path.join(skillDir, "agents", "storyboard.md"), "utf-8"),
     promptTemplate: fs.readFileSync(path.join(skillDir, "references", "prompt-template.md"), "utf-8"),
@@ -61,13 +62,16 @@ function loadStoryboardSkillTexts(): {
   };
 }
 
-function buildAssetMappingTable(assets: AssetRow[]): string {
-  const ready = assets.filter((a) => a.status === "READY" && a.rel_path);
+export function buildAssetMappingTable(assets: AssetRow[]): string {
+  const ready = assets.filter((a) => a.status === "READY" && a.rel_path && a.category !== "video_frame");
   if (ready.length === 0) return "（暂无物理参考图，若剧本有出场角色或场景请输出 [MISSING_ASSET: 名称]）";
   const catLabel: Record<string, string> = {
     character: "人物",
+    product: "商品",
     scene: "场景",
     prop: "道具",
+    style_ref: "视觉风格",
+    keyframe: "首尾帧",
     patch_anchor: "锚点",
   };
   const lines = ["剧本称呼｜实际图片文件名｜@参考图标签｜类别"];
@@ -79,7 +83,7 @@ function buildAssetMappingTable(assets: AssetRow[]): string {
   return lines.join("\n");
 }
 
-function buildVoiceTable(assets: AssetRow[]): string {
+export function buildVoiceTable(assets: AssetRow[]): string {
   const chars = assets.filter((a) => a.category === "character");
   if (chars.length === 0) return "（未预先建档，请结合角色设定保持自然连贯声线）";
   return chars
@@ -197,28 +201,67 @@ function buildCinematicStoryboardPrompts(params: {
   return { systemPrompt, userPrompt: lines.filter(Boolean).join("\n") };
 }
 
-async function callCodexExec(fullPrompt: string, cwd: string): Promise<string> {
-  const tmpOut = path.join(os.tmpdir(), `opentake_codex_${Date.now()}.md`);
-  const cmd = process.platform === "win32" ? "codex.cmd" : "codex";
+export function formatCodexExecError(
+  code: number | null,
+  stderr: string,
+  stdout: string,
+  label = "codex exec",
+): string {
+  const combined = `${stderr || ""}\n${stdout || ""}`;
+  const errorLines: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of combined.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    const m = trimmed.match(/^ERROR:\s*(.+)$/i);
+    if (m && m[1] && !seen.has(m[1])) {
+      seen.add(m[1]);
+      errorLines.push(m[1].trim());
+    }
+  }
 
-  return new Promise<string>((resolve, reject) => {
-    const child = spawn(
-      cmd,
-      [
-        "exec",
-        "--skip-git-repo-check",
-        "--sandbox",
-        "read-only",
-        "-o",
-        tmpOut,
-        "-",
-      ],
-      {
-        cwd,
-        shell: process.platform === "win32",
-        stdio: ["pipe", "pipe", "pipe"],
-      },
-    );
+  let core = errorLines.join(" | ");
+  if (!core) {
+    const cleanTail = combined
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/failed to load skill/i.test(l));
+    core = cleanTail.slice(-4).join(" | ") || `退出码 ${code ?? "unknown"}`;
+  }
+
+  const needsHint = /not supported when using Codex with a ChatGPT account/i.test(core);
+  const hint = needsHint
+    ? "（当前 Codex 模型不受 ChatGPT 账号支持，请在左下角设置切换可用模型，或在顶栏切换 Antigravity CLI）"
+    : "";
+  const full = `${label} 退出码 ${code ?? "?"}: ${core}${hint}`;
+  if (full.length <= 420) return full;
+  const maxCoreLen = Math.max(80, 420 - label.length - hint.length - 20);
+  return `${label} 退出码 ${code ?? "?"}: ${core.slice(0, maxCoreLen)}...${hint}`.slice(0, 420);
+}
+
+function runCodexExecOnce(
+  fullPrompt: string,
+  cwd: string,
+  modelOverride?: string | null,
+): Promise<{ ok: boolean; text?: string; code: number | null; stdout: string; stderr: string }> {
+  const tmpOut = path.join(os.tmpdir(), `opentake_codex_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.md`);
+  const cmd = process.platform === "win32" ? "codex.cmd" : "codex";
+  const args = [
+    "exec",
+    "--skip-git-repo-check",
+    "--sandbox",
+    "read-only",
+    ...(modelOverride ? ["-m", modelOverride] : []),
+    "-o",
+    tmpOut,
+    "-",
+  ];
+
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      shell: process.platform === "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
 
     let stdout = "";
     let stderr = "";
@@ -234,12 +277,14 @@ async function callCodexExec(fullPrompt: string, cwd: string): Promise<string> {
         if (fs.existsSync(tmpOut)) {
           const text = fs.readFileSync(tmpOut, "utf-8");
           fs.unlinkSync(tmpOut);
-          if (text.trim()) return resolve(text);
+          if (text.trim()) {
+            return resolve({ ok: true, text, code, stdout, stderr });
+          }
         }
         if (code !== 0) {
-          return reject(new Error(`codex exec 退出码 ${code}: ${stderr || stdout}`));
+          return resolve({ ok: false, code, stdout, stderr });
         }
-        return resolve(stdout);
+        return resolve({ ok: true, text: stdout, code, stdout, stderr });
       } catch (e) {
         reject(e);
       }
@@ -248,6 +293,24 @@ async function callCodexExec(fullPrompt: string, cwd: string): Promise<string> {
     child.stdin.write(fullPrompt);
     child.stdin.end();
   });
+}
+
+async function callCodexExec(fullPrompt: string, cwd: string): Promise<string> {
+  const { configuredModel, overrideModel } = resolveEffectiveCodexModel();
+  let res = await runCodexExecOnce(fullPrompt, cwd, overrideModel);
+  if (!res.ok) {
+    const combined = `${res.stderr}\n${res.stdout}`;
+    if (/not supported when using Codex with a ChatGPT account|Model metadata for .* not found/i.test(combined)) {
+      const retryModel = resolveEffectiveCodexModel(undefined, overrideModel || configuredModel).overrideModel;
+      if (retryModel && retryModel !== overrideModel) {
+        res = await runCodexExecOnce(fullPrompt, cwd, retryModel);
+      }
+    }
+  }
+  if (!res.ok) {
+    throw new Error(formatCodexExecError(res.code, res.stderr, res.stdout, "codex exec"));
+  }
+  return res.text || "";
 }
 
 function parseAntigravityStreamResult(stdout: string): {
@@ -366,6 +429,33 @@ async function callAntigravityExec(
   });
 }
 
+async function callClaudeExec(prompt: string, cwd: string): Promise<string> {
+  const cmd = process.platform === "win32" ? "claude.cmd" : "claude";
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, ["-p", "--output-format", "text"], {
+      cwd,
+      shell: process.platform === "win32",
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => {
+      stdout += d.toString();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d.toString();
+    });
+    child.on("error", (err) => reject(err));
+    child.on("close", (code) => {
+      if (code === 0 && stdout.trim()) return resolve(stdout.trim());
+      return reject(new Error(`claude CLI 失败 (${code}): ${stderr || stdout || "无输出"}`));
+    });
+    child.stdin.write(prompt, "utf-8");
+    child.stdin.end();
+  });
+}
+
 async function callOpenAiCompatible(
   baseUrl: string,
   apiKey: string,
@@ -454,7 +544,7 @@ export async function invokeSelectedLlm(
     throw new Error("当前没有可用的大模型通道（请检查 Codex 登录、Ollama 或在设置中添加 API Key）");
   }
 
-  if (effective.kind === "codex" || effective.kind === "antigravity") {
+  if (effective.kind === "codex" || effective.kind === "antigravity" || effective.kind === "claude") {
     const combined = [
       systemPrompt,
       "",
@@ -467,7 +557,9 @@ export async function invokeSelectedLlm(
             totalChars += delta.length;
             onStream?.(delta, totalChars);
           })
-        : await callCodexExec(combined, cwd);
+        : effective.kind === "claude"
+          ? await callClaudeExec(combined, cwd)
+          : await callCodexExec(combined, cwd);
     return { text, usedProviderId: effective.id };
   }
 
@@ -512,9 +604,7 @@ export async function runSubmitCheck(
   assetsManifestPath?: string,
 ): Promise<SubmitCheckResult> {
   const scriptPath = path.join(
-    getRepoRoot(),
-    "skills",
-    "script-to-seedance-25-multi",
+    resolveBundledSkillDir("script-to-seedance-25-multi"),
     "scripts",
     "submit_check.py",
   );
@@ -551,11 +641,11 @@ export async function runSubmitCheck(
   }
 }
 
-function stripOuterFences(text: string): string {
+export function stripOuterFences(text: string): string {
   return text.trim().replace(/^```[a-zA-Z]*\r?\n/, "").replace(/\r?\n```$/, "").trim();
 }
 
-function mergeSingleGroupIntoDraft(existingDraft: string, newGroupText: string, gid: string): string {
+export function mergeSingleGroupIntoDraft(existingDraft: string, newGroupText: string, gid: string): string {
   const cleanBody = stripOuterFences(newGroupText);
   const fencedRe = new RegExp("```[a-zA-Z]*\\r?\\n【" + gid + "｜[\\s\\S]*?```");
   if (fencedRe.test(existingDraft)) {

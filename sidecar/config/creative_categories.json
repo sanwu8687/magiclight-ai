@@ -1,0 +1,47 @@
+[
+  {
+    "id": "drama_promo",
+    "name": "短剧宣发 / 投流爆款",
+    "short_name": "短剧宣发",
+    "badge_color": "#F97316",
+    "description": "强前 3 秒 Hook、极端冲突与情绪反转；单组视频直出 25–30 秒完整片段（30–90s 可拆 1–3 组），默认多图参考保持人物场景连贯。",
+    "default_shot_seconds": 25,
+    "allowed_shot_seconds": [25, 30, 15],
+    "prefer_keyframe_first": false,
+    "strict_drama_checks": false,
+    "default_video_mode": "multimodal_ref",
+    "recommended_asset_categories": ["character", "scene", "prop", "style_ref"],
+    "hook_guidance": "前 3 秒必须出现强冲突动作、悬念对白或视觉奇观特写，禁止缓慢空镜开场；每 10~15 秒至少完成一次情绪冲突升级或反转。",
+    "planner_system_addon": "你正在策划【短剧宣发 / 投流爆款】创意视频。重点突出强爽点冲突、高情绪张力与结尾悬念钩子；每个 Seedance 2.5 视频生成组（beats[] 中的每一组 G1/G2...）必须为 25~30 秒完整叙事单元（禁止拆碎成 5s/10s/15s 短片），25~30 秒短片规划 1 组完整输出，50~60 秒规划 2 组输出，默认采用多图参考（multimodal_ref）直出视频。"
+  },
+  {
+    "id": "commercial_ad",
+    "name": "商业 / 带货 / 品牌广告",
+    "short_name": "商业广告",
+    "badge_color": "#10B981",
+    "description": "围绕核心商品与卖点展开（痛点共鸣 → 演示体验 → 效果对比 → CTA），单组 25–30 秒完整呈现卖点链路，默认多图参考锁定商品细节。",
+    "default_shot_seconds": 25,
+    "allowed_shot_seconds": [25, 30, 15],
+    "prefer_keyframe_first": false,
+    "strict_drama_checks": false,
+    "default_video_mode": "multimodal_ref",
+    "recommended_asset_categories": ["product", "character", "scene", "style_ref"],
+    "hook_guidance": "前 3 秒直接抛出痛点场景或高质感商品特写吸睛；围绕商品主体外观、Logo 与材质纹理写清镜头近景与手持演示动作。",
+    "planner_system_addon": "你正在策划【商业 / 带货 / 品牌广告】创意视频。严格遵循“痛点吸睛 → 产品高光演示 → 效果对比/使用体验 → 行动转化”的节奏，每个 Seedance 2.5 视频生成组必须为 25~30 秒完整输出（禁止拆碎成 5~15 秒碎片），所有镜头均默认采用多图参考（multimodal_ref）直接绑定商品与人物资产生成视频。"
+  },
+  {
+    "id": "visual_creative",
+    "name": "泛娱乐 / 视觉奇观 / 脑洞",
+    "short_name": "视觉脑洞",
+    "badge_color": "#8B5CF6",
+    "description": "强视觉美学、超现实脑洞与高张力运镜转场；单组 25–30 秒完整视觉段落，纯画面/旁白/BGM 驱动，默认多图参考规避口型穿帮。",
+    "default_shot_seconds": 25,
+    "allowed_shot_seconds": [25, 30, 15],
+    "prefer_keyframe_first": false,
+    "strict_drama_checks": false,
+    "default_video_mode": "multimodal_ref",
+    "recommended_asset_categories": ["character", "product", "style_ref", "scene"],
+    "hook_guidance": "开场用超现实对比、微缩景观或材质变换抓人眼球；优先采用无正面说话对口型的视觉叙事+旁白/BGM 卡点节奏。",
+    "planner_system_addon": "你正在策划【泛娱乐 / 视觉奇观 / 脑洞】创意视频。每个 Seedance 2.5 视频生成组必须为 25~30 秒完整视觉奇观段落（禁止拆碎成 5~15 秒碎片）；优先设计富有想象力的运镜与多图融合视觉衔接，避免让角色正脸长段开口说话。"
+  }
+]

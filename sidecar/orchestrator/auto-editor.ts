@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { runWithConcurrency } from "./concurrency.js";
-import { getRepoRoot, type StudioDb } from "./db.js";
+import { resolveFfmpegBinary, resolveFfprobeBinary, type StudioDb } from "./db.js";
 import { formatEpisodeCnPrefix, resolveEpisodeFile } from "./episode-files.js";
 import { getEpisodeDir, getProjectDir } from "./fingerprint.js";
 import { createStructuredReworkTicket } from "./rework-service.js";
@@ -41,10 +41,11 @@ export interface AiEditPlanResult {
 }
 
 export function getFfmpegBinary(): string {
-  const repo = getRepoRoot();
-  const bundled = path.join(repo, "src-tauri", "binaries", "ffmpeg-x86_64-pc-windows-msvc.exe");
-  if (fs.existsSync(bundled)) return bundled;
-  return loadStudioSettings().ffmpegPath || "ffmpeg";
+  return resolveFfmpegBinary(loadStudioSettings().ffmpegPath);
+}
+
+export function getFfprobeBinary(): string {
+  return resolveFfprobeBinary(loadStudioSettings().ffmpegPath);
 }
 
 function formatSrtTime(totalSec: number): string {

@@ -25,6 +25,15 @@ import type {
   StudioGlobalSettings,
 } from "../types";
 import { UpdateSettingsControl } from "../../components/settings/UpdateDialog";
+import {
+  ALL_ASPECT_RATIOS,
+  ensureModelList,
+  formatResolutionLabel,
+  getModelSupportedResolutions,
+  normalizeResolutionKey,
+  pickValidResolution,
+  withSelectedModelOption,
+} from "../utils/dreaminaModels";
 
 type ModalTabId = "workflow" | "env" | "shortcuts" | "updates";
 
@@ -39,7 +48,7 @@ function mapPaneToModalTab(pane: SettingsPaneId): ModalTabId {
 
 const SHORTCUT_GROUPS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
-    title: "粗剪时间线操作",
+    title: "预览与快捷操作",
     items: [
       ["播放 / 暂停", "Space"],
       ["撤销 / 重做", "Ctrl+Z / Ctrl+Shift+Z"],
@@ -69,7 +78,14 @@ export function MagicLightSettingsModal() {
   const updatePhase = useUpdateStore((s) => s.phase);
   const updateError = useUpdateStore((s) => s.error);
 
-  const { llmSnapshot, refreshLlmProviders, selectLlmProvider, setError } = useStudioStore();
+  const {
+    llmSnapshot,
+    dreaminaModels,
+    refreshLlmProviders,
+    refreshDreaminaModels,
+    selectLlmProvider,
+    setError,
+  } = useStudioStore();
 
   const [tab, setTab] = useState<ModalTabId>(() => mapPaneToModalTab(settingsPane));
   const [settings, setSettings] = useState<StudioGlobalSettings | null>(null);
@@ -117,7 +133,7 @@ export function MagicLightSettingsModal() {
       if (eff === "low" || eff === "medium" || eff === "high") {
         setReasoningEffort(eff);
       }
-      await refreshLlmProviders(false);
+      await Promise.all([refreshLlmProviders(false), refreshDreaminaModels(false)]);
     } catch (e) {
       setSidecarError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -135,12 +151,16 @@ export function MagicLightSettingsModal() {
     setNotice(null);
     setSidecarError(null);
     try {
-      const next = await studioApi.updateStudioSettings({
+      const payload: Partial<StudioGlobalSettings> = {
         ...settings,
         codexModel: customCodexModel.trim() || settings.codexModel,
         codexReasoningEffort: reasoningEffort,
         ...(overridePatch || {}),
-      });
+      };
+      if (!payload.arkApiKey?.trim() && !payload.clearArkApiKey) {
+        delete payload.arkApiKey;
+      }
+      const next = await studioApi.updateStudioSettings(payload);
       setSettings(next);
       setNotice("全局配置已保存生效");
     } catch (e) {
@@ -191,8 +211,8 @@ export function MagicLightSettingsModal() {
 
   const navItems: Array<{ id: ModalTabId; label: string; desc: string; icon: typeof Settings2 }> = [
     { id: "workflow", label: "工作流与模型", desc: "Codex / 立项默认参数", icon: Sparkles },
-    { id: "env", label: "剪辑与环境", desc: "播放性能 / CLI 路径 / 自检", icon: Wrench },
-    { id: "shortcuts", label: "快捷键", desc: "粗剪时间线操作键位", icon: Keyboard },
+    { id: "env", label: "媒体与环境", desc: "预览性能 / CLI 路径 / 自检", icon: Wrench },
+    { id: "shortcuts", label: "快捷键", desc: "工作区与预览快捷键", icon: Keyboard },
     { id: "updates", label: "版本更新", desc: `v${__APP_VERSION__} 检查升级`, icon: RefreshCw },
   ];
 
@@ -521,7 +541,7 @@ export function MagicLightSettingsModal() {
 
                   {settings && (
                     <div style={cardStyle}>
-                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>新剧目默认立项与即梦抽卡参数</div>
+                      <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>新项目默认立项与即梦生成参数</div>
                       <label style={labelStyle}>
                         默认项目与 NAS 存储根目录
                         <input
@@ -544,10 +564,11 @@ export function MagicLightSettingsModal() {
                               })
                             }
                           >
-                            <option value="9:16">9:16 竖屏短剧</option>
-                            <option value="16:9">16:9 横屏</option>
-                            <option value="3:4">3:4</option>
-                            <option value="1:1">1:1</option>
+                            {ALL_ASPECT_RATIOS.map((r) => (
+                              <option key={r.value} value={r.value}>
+                                {r.label}
+                              </option>
+                            ))}
                           </select>
                         </label>
                         <label style={labelStyle}>
@@ -559,8 +580,8 @@ export function MagicLightSettingsModal() {
                               setSettings({ ...settings, defaultCapacity: Number(e.target.value) === 15 ? 15 : 30 })
                             }
                           >
-                            <option value={30}>30 秒 (Seedance 2.5)</option>
-                            <option value={15}>15 秒 (2.0/2.5)</option>
+                            <option value={30}>30 秒（推荐）</option>
+                            <option value={15}>15 秒</option>
                           </select>
                         </label>
                         <label style={labelStyle}>
@@ -568,19 +589,36 @@ export function MagicLightSettingsModal() {
                           <select
                             className="ot-input"
                             value={settings.defaultVideoModel}
-                            onChange={(e) => setSettings({ ...settings, defaultVideoModel: e.target.value })}
+                            onChange={(e) => {
+                              const nextModel = e.target.value;
+                              const modelList = ensureModelList(dreaminaModels);
+                              const nextRes = pickValidResolution(
+                                modelList,
+                                nextModel,
+                                settings.defaultResolution,
+                              ) as StudioGlobalSettings["defaultResolution"];
+                              setSettings({
+                                ...settings,
+                                defaultVideoModel: nextModel,
+                                defaultResolution: nextRes,
+                              });
+                            }}
                           >
-                            <option value="seedance_2.5">seedance_2.5</option>
-                            <option value="seedance_2.5_draft">seedance_2.5_draft</option>
-                            <option value="seedance_2.5_flash">seedance_2.5_flash</option>
-                            <option value="seedance_2.0_vip">seedance_2.0_vip</option>
+                            {withSelectedModelOption(
+                              ensureModelList(dreaminaModels),
+                              settings.defaultVideoModel,
+                            ).map((m) => (
+                              <option key={m.model} value={m.model}>
+                                {m.displayName || m.model}
+                              </option>
+                            ))}
                           </select>
                         </label>
                         <label style={labelStyle}>
                           默认清晰度
                           <select
                             className="ot-input"
-                            value={settings.defaultResolution}
+                            value={normalizeResolutionKey(settings.defaultResolution)}
                             onChange={(e) =>
                               setSettings({
                                 ...settings,
@@ -588,9 +626,14 @@ export function MagicLightSettingsModal() {
                               })
                             }
                           >
-                            <option value="480P">480P</option>
-                            <option value="720P">720P（推荐）</option>
-                            <option value="1080P">1080P</option>
+                            {getModelSupportedResolutions(
+                              ensureModelList(dreaminaModels),
+                              settings.defaultVideoModel,
+                            ).map((res) => (
+                              <option key={res} value={res}>
+                                {formatResolutionLabel(res)}
+                              </option>
+                            ))}
                           </select>
                         </label>
                       </div>
@@ -630,13 +673,131 @@ export function MagicLightSettingsModal() {
                       </div>
                     </div>
                   )}
+
+                  {settings && (
+                    <div style={cardStyle}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <div>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>
+                            生图引擎配置（火山引擎方舟 Seedream API / 即梦画布 CLI）
+                          </div>
+                          <div style={{ fontSize: 11.5, color: "#8B97AD", marginTop: 2 }}>
+                            第 3A 步生成缺失场景/站位图与资产二创优先走所选通道；走方舟 API 时直接落盘本地资产库，不污染即梦视频大画布
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="ot-btn ot-btn-primary"
+                          style={{ height: 30, padding: "0 12px" }}
+                          disabled={busy}
+                          onClick={() => void handleSaveSettings()}
+                        >
+                          <Save size={13} /> 保存生图配置
+                        </button>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                        <label style={labelStyle}>
+                          生图路由模式
+                          <select
+                            className="ot-input"
+                            value={settings.imageGenEngine}
+                            onChange={(e) =>
+                              setSettings({
+                                ...settings,
+                                imageGenEngine: e.target.value as StudioGlobalSettings["imageGenEngine"],
+                              })
+                            }
+                          >
+                            <option value="auto">自动（已填方舟 Key 优先走 Seedream API，未填走即梦 CLI）</option>
+                            <option value="ark_seedream">强制火山引擎方舟 Seedream API</option>
+                            <option value="dreamina_cli">强制即梦画布 CLI (seedream_5.5)</option>
+                          </select>
+                        </label>
+                        <label style={labelStyle}>
+                          方舟 Ark API Base URL
+                          <input
+                            className="ot-input"
+                            value={settings.arkApiBaseUrl}
+                            onChange={(e) => setSettings({ ...settings, arkApiBaseUrl: e.target.value })}
+                            placeholder="https://ark.cn-beijing.volces.com/api/v3"
+                          />
+                        </label>
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                        <label style={labelStyle}>
+                          <span style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                            <span>方舟 ARK_API_KEY</span>
+                            {settings.arkApiKeyConfigured && !settings.arkApiKey && (
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 10.5, color: "#34D399" }}>
+                                已安全配置 ({settings.arkApiKeyMasked || "已脱敏"})
+                                <button
+                                  type="button"
+                                  className="ot-btn"
+                                  style={{ height: 18, padding: "0 6px", fontSize: 10 }}
+                                  onClick={() => void handleSaveSettings({ arkApiKey: "", clearArkApiKey: true })}
+                                >
+                                  清除
+                                </button>
+                              </span>
+                            )}
+                          </span>
+                          <input
+                            type="password"
+                            className="ot-input"
+                            value={settings.arkApiKey}
+                            onChange={(e) => setSettings({ ...settings, arkApiKey: e.target.value })}
+                            placeholder={
+                              settings.arkApiKeyConfigured
+                                ? `已保存密钥 (${settings.arkApiKeyMasked || "***"})，留空保持不变`
+                                : "请输入火山方舟 API Key"
+                            }
+                            autoComplete="off"
+                          />
+                        </label>
+                        <label style={labelStyle}>
+                          Seedream 模型 ID / 接入点 (Endpoint ID)
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <select
+                              className="ot-input"
+                              style={{ width: 170 }}
+                              value={
+                                ["doubao-seedream-4-0-250828", "doubao-seedream-3-0-t2i-250415"].includes(
+                                  settings.arkImageModel,
+                                )
+                                  ? settings.arkImageModel
+                                  : "__custom__"
+                              }
+                              onChange={(e) => {
+                                if (e.target.value !== "__custom__") {
+                                  setSettings({ ...settings, arkImageModel: e.target.value });
+                                }
+                              }}
+                            >
+                              <option value="doubao-seedream-4-0-250828">Seedream 4.0（推荐）</option>
+                              <option value="doubao-seedream-3-0-t2i-250415">Seedream 3.0 T2I</option>
+                              <option value="__custom__">自定义 Endpoint ID...</option>
+                            </select>
+                            <input
+                              className="ot-input"
+                              style={{ flex: 1 }}
+                              value={settings.arkImageModel}
+                              onChange={(e) => setSettings({ ...settings, arkImageModel: e.target.value })}
+                              placeholder="doubao-seedream-4-0-250828 或 ep-..."
+                            />
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  )}
                 </>
               )}
 
               {tab === "env" && (
                 <>
                   <div style={cardStyle}>
-                    <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>粗剪时间线性能与 CLI 路径</div>
+                    <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>媒体预览性能与 CLI 路径</div>
                     <label
                       style={{
                         display: "flex",
@@ -651,7 +812,7 @@ export function MagicLightSettingsModal() {
                         cursor: "pointer",
                       }}
                     >
-                      <span>优先使用代理文件播放（大码率成片粗剪更流畅）</span>
+                      <span>优先使用代理文件播放（大码率视频预览更流畅）</span>
                       <input
                         type="checkbox"
                         checked={proxyPlaybackEnabled}

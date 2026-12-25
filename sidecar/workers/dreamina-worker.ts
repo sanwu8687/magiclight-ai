@@ -4,7 +4,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { runWithConcurrency } from "../orchestrator/concurrency.js";
-import { getRepoRoot, type StudioDb } from "../orchestrator/db.js";
+import { getFfprobeBinary } from "../orchestrator/auto-editor.js";
+import { getRepoRoot, resolveBundledConfigPath, type StudioDb } from "../orchestrator/db.js";
+import {
+  ensureCleanFeedVisualGuard,
+  extractJsonObject,
+  resolveDialogueLanguage,
+  stripPromptDialogueGlosses,
+} from "./creative-planner.js";
 import { buildTakeVideoFileName } from "../orchestrator/episode-files.js";
 import {
   computeDrawHash,
@@ -13,14 +20,17 @@ import {
   writeEpisodeStateSnapshot,
 } from "../orchestrator/fingerprint.js";
 import { sseHub } from "../orchestrator/sse.js";
+import { updateTrackedJobProgress } from "../orchestrator/task-center.js";
 import type {
   AssetRow,
   DrawGroupRow,
   EpisodeRow,
   GroupBinding,
+  MatrixFissionVariantInput,
   ProjectRow,
   VideoTakeRow,
 } from "../orchestrator/types.js";
+import { invokeSelectedLlm } from "./skill-runner.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,7 +104,7 @@ function clearUnavailableCanvasBindings(db: StudioDb, projectCode: string, canva
   sseHub.broadcast("episodes:updated", { project_code: projectCode });
 }
 
-async function runDreaminaCliWithRetry(
+export async function runDreaminaCliWithRetry(
   args: string[],
   opts: {
     timeoutMs?: number;
@@ -137,7 +147,7 @@ async function runDreaminaCliWithRetry(
   throw lastErr instanceof Error ? lastErr : new Error(String(lastErr || "dreamina-canvas failed"));
 }
 
-function runDreaminaCli(args: string[], timeoutMs = 120_000): Promise<CliRunResult> {
+export function runDreaminaCli(args: string[], timeoutMs = 120_000): Promise<CliRunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn("dreamina-canvas", args, {
       stdio: ["ignore", "pipe", "pipe"],
@@ -214,7 +224,52 @@ export async function getDreaminaAccountStatus(): Promise<Record<string, unknown
   }
 }
 
+export async function checkDreaminaCliAvailable(): Promise<boolean> {
+  try {
+    const status = await getDreaminaAccountStatus();
+    if (status && (status as { ok?: boolean }).ok) return true;
+    const ver = await runDreaminaCli(["--version"], 8_000);
+    return ver.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 let cachedModels: { ts: number; data: unknown } | null = null;
+
+interface CachedModelItem {
+  model?: string;
+  modes?: Array<{
+    name?: string;
+    flags?: Array<{ flag?: string; values?: string[] }>;
+  }>;
+}
+
+export function resolveCliResolutionForModel(modelName: string, requestedRes?: string | null): string {
+  const reqRaw = (requestedRes || "480P").trim() || "480P";
+  const reqUpper = reqRaw.toUpperCase();
+  const dataObj = cachedModels?.data as { data?: { items?: CachedModelItem[] } } | undefined;
+  const items = dataObj?.data?.items || [];
+  const matched = items.find((it) => it.model === modelName);
+  if (matched && Array.isArray(matched.modes) && matched.modes.length > 0) {
+    const mode = matched.modes.find((m) => m.name === "m2v") || matched.modes[0];
+    const resFlag = mode?.flags?.find((f) => f.flag === "--resolution");
+    const values = Array.isArray(resFlag?.values) ? resFlag.values : [];
+    if (values.length > 0) {
+      const exact = values.find((v) => v.toUpperCase() === reqUpper);
+      if (exact) return exact;
+      const prefer480 = values.find((v) => v.toUpperCase() === "480P");
+      if (prefer480) return prefer480;
+      return values[0];
+    }
+  }
+  const usesLower =
+    /^(?:seedance_|dreamina_vidu_q[23]$|dreamina_kling_45_preview_draft$)/i.test(modelName);
+  if (reqUpper === "2K" || reqUpper === "4K") {
+    return usesLower ? reqUpper.toLowerCase() : reqUpper;
+  }
+  return usesLower ? reqUpper.toLowerCase() : reqUpper;
+}
 
 export async function listDreaminaVideoModels(force = false): Promise<unknown> {
   if (!force && cachedModels && Date.now() - cachedModels.ts < 5 * 60_000) {
@@ -229,7 +284,7 @@ export async function listDreaminaVideoModels(force = false): Promise<unknown> {
   } catch {
     // fallback to local config
   }
-  const fallbackPath = path.join(getRepoRoot(), "sidecar", "config", "model_profiles.json");
+  const fallbackPath = resolveBundledConfigPath("model_profiles.json");
   if (fs.existsSync(fallbackPath)) {
     return { ok: true, source: "fallback", data: JSON.parse(fs.readFileSync(fallbackPath, "utf-8")) };
   }
@@ -237,11 +292,7 @@ export async function listDreaminaVideoModels(force = false): Promise<unknown> {
 }
 
 export async function probeVideoFile(mp4Path: string): Promise<{ durationSec: number; resolution: string }> {
-  const ffprobeBin = fs.existsSync(
-    path.join(getRepoRoot(), "src-tauri", "binaries", "ffprobe-x86_64-pc-windows-msvc.exe"),
-  )
-    ? path.join(getRepoRoot(), "src-tauri", "binaries", "ffprobe-x86_64-pc-windows-msvc.exe")
-    : "ffprobe";
+  const ffprobeBin = getFfprobeBinary();
 
   const { stdout } = await execFileAsync(
     ffprobeBin,
@@ -316,9 +367,10 @@ function getProjectMaxEpisodeNum(db: StudioDb, projectCode: string): number {
 }
 
 export function compilePromptWithNodeRefs(promptText: string, tagToNodeId: Map<string, string>): string {
-  if (!promptText || tagToNodeId.size === 0) return promptText;
+  if (!promptText) return promptText;
+  let out = ensureCleanFeedVisualGuard(stripPromptDialogueGlosses(promptText));
+  if (tagToNodeId.size === 0) return out;
   const entries = [...tagToNodeId.entries()].sort((a, b) => b[0].length - a[0].length);
-  let out = promptText;
   for (const [rawTag, nodeId] of entries) {
     if (!rawTag || !nodeId) continue;
     const needle = rawTag.startsWith("@") ? rawTag : `@${rawTag}`;
@@ -334,26 +386,126 @@ export function extractPromptSection(promptText: string, header: string): string
   return m ? m[1].trim() : "";
 }
 
+export function computeGroupPromptFingerprint(
+  group: Pick<DrawGroupRow, "gid" | "h_group" | "prompt_text">,
+): string {
+  const h = (group.h_group || "").trim();
+  if (h) return h.slice(0, 6);
+  return crypto
+    .createHash("md5")
+    .update(group.prompt_text || group.gid)
+    .digest("hex")
+    .slice(0, 6);
+}
+
+export function isCreativeScope(
+  proj: Pick<ProjectRow, "workspace_mode">,
+  ep?: Pick<EpisodeRow, "source_type">,
+): boolean {
+  return proj.workspace_mode === "creative" || (Boolean(ep?.source_type) && ep!.source_type !== "DRAMA_EPISODE");
+}
+
+export function buildGroupCanvasTitles(
+  ep: Pick<EpisodeRow, "episode_id"> & Partial<Pick<EpisodeRow, "source_type">>,
+  proj: Pick<ProjectRow, "workspace_mode">,
+  group: Pick<DrawGroupRow, "gid" | "h_group" | "prompt_text">,
+  takeNum = 1,
+): { stagingTitle: string; videoTitle: string } {
+  if (isCreativeScope(proj, ep as Pick<EpisodeRow, "source_type">)) {
+    const fp = computeGroupPromptFingerprint(group);
+    return {
+      stagingTitle: `${ep.episode_id}_${group.gid}_${fp}_站位图`,
+      videoTitle: `${ep.episode_id}_${group.gid}_${fp}_T${takeNum}`,
+    };
+  }
+  return {
+    stagingTitle: `${ep.episode_id}_${group.gid}_站位图`,
+    videoTitle: takeNum === 1 ? `${ep.episode_id}_${group.gid}` : `${ep.episode_id}_${group.gid}_T${takeNum}`,
+  };
+}
+
+export async function downloadDreaminaResourceSafe(
+  canvasId: string,
+  resourceId: string,
+  absOut: string,
+  timeoutMs = 180_000,
+): Promise<void> {
+  const dir = path.dirname(absOut);
+  fs.mkdirSync(dir, { recursive: true });
+  const ext = path.extname(absOut) || ".mp4";
+  const base = path.basename(absOut, ext);
+  const tmpOut = path.join(dir, `${base}.dl_${Date.now()}_${crypto.randomBytes(3).toString("hex")}${ext}`);
+  try {
+    const dlRes = await runDreaminaCli(
+      [
+        "resource",
+        "download",
+        resourceId,
+        "--project-id",
+        canvasId,
+        "--output",
+        tmpOut,
+        "--non-interactive",
+        "--format",
+        "json",
+      ],
+      timeoutMs,
+    );
+    if (dlRes.exitCode !== 0 || !fs.existsSync(tmpOut) || fs.statSync(tmpOut).size === 0) {
+      throw new Error(extractCliError(dlRes).message);
+    }
+    fs.rmSync(absOut, { force: true });
+    try {
+      fs.renameSync(tmpOut, absOut);
+    } catch {
+      fs.copyFileSync(tmpOut, absOut);
+      fs.rmSync(tmpOut, { force: true });
+    }
+  } finally {
+    if (fs.existsSync(tmpOut)) {
+      try {
+        fs.unlinkSync(tmpOut);
+      } catch {
+        // ignore temp cleanup failure
+      }
+    }
+  }
+}
+
 export function evaluateStagingImageNeed(params: {
   promptText: string;
   bindings: GroupBinding[];
   assetCategoriesByTag: Map<string, string>;
-}): { needed: boolean; reason: "multi_character" | "spatial_staging" | "not_needed"; characterCount: number } {
+  requireSceneAsset?: boolean;
+}): {
+  needed: boolean;
+  reason: "already_has_staging" | "missing_scene" | "multi_character" | "spatial_staging" | "not_needed";
+  characterCount: number;
+} {
   const { promptText, bindings, assetCategoriesByTag } = params;
   if (!bindings || bindings.length === 0) {
     return { needed: false, reason: "not_needed", characterCount: 0 };
   }
   const uniqueTags = [...new Set(bindings.map((b) => b.tag).filter(Boolean))];
+  if (uniqueTags.some((t) => /站位|首帧|staging|keyframe/i.test(t))) {
+    return { needed: false, reason: "already_has_staging", characterCount: 0 };
+  }
   let characterCount = 0;
+  let hasScene = false;
   for (const tag of uniqueTags) {
     const normalized = tag.startsWith("@") ? tag : `@${tag}`;
     const cat = assetCategoriesByTag.get(tag) || assetCategoriesByTag.get(normalized);
     if (cat === "character") {
       characterCount += 1;
+    } else if (cat === "scene") {
+      hasScene = true;
     }
   }
   if (characterCount >= 2) {
     return { needed: true, reason: "multi_character", characterCount };
+  }
+  if (params.requireSceneAsset && !hasScene) {
+    return { needed: true, reason: "missing_scene", characterCount };
   }
   const spatialSection = extractPromptSection(promptText, "本场空间站位");
   const spatialRe =
@@ -405,12 +557,79 @@ async function ensureStagingImageShellNode(params: {
   nodeX: number;
   rowY: number;
   remoteNodes: RemoteCanvasNode[];
+  stagingTitle?: string;
+  runAndWait?: boolean;
+  creditCeiling?: number;
   onRetry?: (msg: string) => void;
 }): Promise<{ nodeId: string; title: string; created: boolean }> {
-  const { canvasId, ep, group, aspect, stagingPrompt, refNodeIds, nodeX, rowY, remoteNodes, onRetry } = params;
-  const stagingTitle = `${ep.episode_id}_${group.gid}_站位图`;
+  const {
+    canvasId,
+    ep,
+    group,
+    aspect,
+    stagingPrompt,
+    refNodeIds,
+    nodeX,
+    rowY,
+    remoteNodes,
+    stagingTitle: customTitle,
+    runAndWait,
+    creditCeiling,
+    onRetry,
+  } = params;
+  const stagingTitle = customTitle || `${ep.episode_id}_${group.gid}_站位图`;
   const existing = remoteNodes.find((n) => n.type === "image" && n.title === stagingTitle);
   if (existing) {
+    if (runAndWait && existing.status !== "success") {
+      const ceiling = Math.max(20, creditCeiling || 300);
+      const confirmRes = await runDreaminaCli(
+        [
+          "node",
+          "confirm",
+          "--project-id",
+          canvasId,
+          "--node-id",
+          existing.nodeId,
+          "--credit-ceiling",
+          String(ceiling),
+          "--non-interactive",
+          "--format",
+          "json",
+        ],
+        30_000,
+      );
+      const confirmData = (confirmRes.json?.data || confirmRes.json || {}) as { creditConfirmationToken?: string };
+      if (confirmRes.exitCode !== 0 || !confirmData.creditConfirmationToken) {
+        throw new Error(`站位图积分确认失败 (${stagingTitle}): ${extractCliError(confirmRes).message}`);
+      }
+      const runRes = await runDreaminaCli(
+        [
+          "node",
+          "run",
+          "--project-id",
+          canvasId,
+          "--node-id",
+          existing.nodeId,
+          "--submit-id",
+          crypto.randomUUID(),
+          "--credit-token",
+          confirmData.creditConfirmationToken,
+          "--wait",
+          "--timeout",
+          "180s",
+          "--interval",
+          "4s",
+          "--non-interactive",
+          "--format",
+          "json",
+        ],
+        210_000,
+      );
+      if (runRes.exitCode !== 0) {
+        throw new Error(`生成站位图失败 (${stagingTitle}): ${extractCliError(runRes).message}`);
+      }
+      existing.status = "success";
+    }
     return { nodeId: existing.nodeId, title: stagingTitle, created: false };
   }
   const args = [
@@ -437,6 +656,20 @@ async function ensureStagingImageShellNode(params: {
     String(nodeX),
     "--y",
     String(rowY),
+    ...(runAndWait
+      ? [
+          "--submit-id",
+          crypto.randomUUID(),
+          "--credit-ceiling",
+          String(Math.max(20, creditCeiling || 300)),
+          "--run",
+          "--wait",
+          "--timeout",
+          "180s",
+          "--interval",
+          "4s",
+        ]
+      : []),
     "--non-interactive",
     "--format",
     "json",
@@ -445,11 +678,11 @@ async function ensureStagingImageShellNode(params: {
     args.push("--ref", `node:${nid}`);
   }
   const imgRes = await runDreaminaCliWithRetry(args, {
-    timeoutMs: 60_000,
-    maxAttempts: 3,
+    timeoutMs: runAndWait ? 210_000 : 60_000,
+    maxAttempts: runAndWait ? 1 : 3,
     onRetry: (attempt, maxAttempts, reason, delayMs) => {
       onRetry?.(
-        `网络异常重试创建站位图空壳 (${stagingTitle}) [${attempt}/${maxAttempts}, ${Math.round(delayMs / 1000)}s 后]: ${reason}`,
+        `网络异常重试创建站位图 (${stagingTitle}) [${attempt}/${maxAttempts}, ${Math.round(delayMs / 1000)}s 后]: ${reason}`,
       );
     },
   });
@@ -457,12 +690,12 @@ async function ensureStagingImageShellNode(params: {
   const dataNodeId = (imgRes.json?.data as { nodeId?: string } | undefined)?.nodeId;
   const nodeId = ids.nodeId || dataNodeId;
   if (imgRes.exitCode !== 0 || !nodeId) {
-    throw new Error(`创建首帧站位图空壳失败 (${stagingTitle}): ${extractCliError(imgRes).message}`);
+    throw new Error(`创建首帧站位图失败 (${stagingTitle}): ${extractCliError(imgRes).message}`);
   }
   remoteNodes.push({
     nodeId,
     type: "image",
-    status: "empty",
+    status: runAndWait ? "success" : "empty",
     title: stagingTitle,
   });
   return { nodeId, title: stagingTitle, created: true };
@@ -499,71 +732,121 @@ export async function listDreaminaCanvases(): Promise<DreaminaCanvasItem[]> {
     }));
 }
 
-async function ensureEpisodeCanvas(db: StudioDb, ep: EpisodeRow, proj: ProjectRow): Promise<string> {
+export async function ensureEpisodeCanvas(db: StudioDb, ep: EpisodeRow, proj: ProjectRow): Promise<string> {
   if (ep.dreamina_canvas_id) return ep.dreamina_canvas_id;
 
+  const isCreative = isCreativeScope(proj, ep);
   const meta = getCanvasBatchMeta(proj.project_name, ep.episode_num, getProjectMaxEpisodeNum(db, ep.project_code));
+  const targetCanvasName = isCreative
+    ? `${(proj.project_name || proj.project_code).trim()}_创意工坊`
+    : meta.canvasName;
 
-  // 1. Check DB for any sibling episode in the same 10-episode batch that already has a canvas ID
-  const sibling = db
-    .prepare(
-      `SELECT dreamina_canvas_id FROM episodes
-       WHERE project_code = ? AND episode_num BETWEEN ? AND ?
-         AND dreamina_canvas_id IS NOT NULL AND dreamina_canvas_id != ''
-       ORDER BY episode_num ASC LIMIT 1`,
-    )
-    .get(ep.project_code, meta.batchStart, meta.batchEnd) as { dreamina_canvas_id: string } | undefined;
+  // 1. Check DB for any sibling episode sharing the same project (CREATIVE_STUDIO) or 10-episode batch
+  const sibling = isCreative
+    ? (db
+        .prepare(
+          `SELECT dreamina_canvas_id FROM episodes
+           WHERE project_code = ? AND dreamina_canvas_id IS NOT NULL AND dreamina_canvas_id != ''
+           ORDER BY episode_num ASC LIMIT 1`,
+        )
+        .get(ep.project_code) as { dreamina_canvas_id: string } | undefined)
+    : (db
+        .prepare(
+          `SELECT dreamina_canvas_id FROM episodes
+           WHERE project_code = ? AND episode_num BETWEEN ? AND ?
+             AND dreamina_canvas_id IS NOT NULL AND dreamina_canvas_id != ''
+           ORDER BY episode_num ASC LIMIT 1`,
+        )
+        .get(ep.project_code, meta.batchStart, meta.batchEnd) as { dreamina_canvas_id: string } | undefined);
 
-  if (sibling?.dreamina_canvas_id) {
-    db.prepare(
-      `UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE project_code = ? AND episode_num BETWEEN ? AND ?
-         AND (dreamina_canvas_id IS NULL OR dreamina_canvas_id = '')`,
-    ).run(sibling.dreamina_canvas_id, ep.project_code, meta.batchStart, meta.batchEnd);
-    ep.dreamina_canvas_id = sibling.dreamina_canvas_id;
-    sseHub.broadcast("episodes:updated", { project_code: ep.project_code });
-    return sibling.dreamina_canvas_id;
-  }
-
-  // 2. Check remote Dreamina canvases for exact batch name match
-  try {
-    const remoteCanvases = await listDreaminaCanvases();
-    const matched = remoteCanvases.find((c) => c.name === meta.canvasName);
-    if (matched) {
+  const bindCanvasRange = (cid: string) => {
+    if (isCreative) {
+      db.prepare(
+        `UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP
+         WHERE project_code = ? AND (dreamina_canvas_id IS NULL OR dreamina_canvas_id = '')`,
+      ).run(cid, ep.project_code);
+    } else {
       db.prepare(
         `UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP
          WHERE project_code = ? AND episode_num BETWEEN ? AND ?
            AND (dreamina_canvas_id IS NULL OR dreamina_canvas_id = '')`,
-      ).run(matched.projectId, ep.project_code, meta.batchStart, meta.batchEnd);
-      ep.dreamina_canvas_id = matched.projectId;
-      sseHub.broadcast("episodes:updated", { project_code: ep.project_code });
-      return matched.projectId;
+      ).run(cid, ep.project_code, meta.batchStart, meta.batchEnd);
+    }
+    db.prepare("UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP WHERE ep_uid = ?").run(
+      cid,
+      ep.ep_uid,
+    );
+    ep.dreamina_canvas_id = cid;
+    sseHub.broadcast("episodes:updated", { project_code: ep.project_code });
+    return cid;
+  };
+
+  if (sibling?.dreamina_canvas_id) {
+    return bindCanvasRange(sibling.dreamina_canvas_id);
+  }
+
+  // 2. Check remote Dreamina canvases for exact canvas name match
+  try {
+    const remoteCanvases = await listDreaminaCanvases();
+    const matched = remoteCanvases.find((c) => c.name === targetCanvasName);
+    if (matched) {
+      return bindCanvasRange(matched.projectId);
     }
   } catch {
     // ignore listing error and fall back to canvas create
   }
 
-  // 3. Create new shared 10-episode batch canvas
+  // 3. Create shared canvas
   const res = await runDreaminaCliWithRetry(
-    ["canvas", "create", meta.canvasName, "--non-interactive", "--format", "json"],
+    ["canvas", "create", targetCanvasName, "--non-interactive", "--format", "json"],
     { timeoutMs: 30_000, maxAttempts: 3 },
   );
   const data = (res.json?.data || {}) as { project?: { projectId?: string } };
   const pid = data.project?.projectId;
   if (!pid) {
-    throw new Error(`创建即梦画布失败 (${meta.canvasName}): ${extractCliError(res).message}`);
+    throw new Error(`创建即梦画布失败 (${targetCanvasName}): ${extractCliError(res).message}`);
   }
-  db.prepare(
-    `UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE project_code = ? AND episode_num BETWEEN ? AND ?
-       AND (dreamina_canvas_id IS NULL OR dreamina_canvas_id = '')`,
-  ).run(pid, ep.project_code, meta.batchStart, meta.batchEnd);
-  db.prepare("UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP WHERE ep_uid = ?").run(
-    pid,
-    ep.ep_uid,
+  return bindCanvasRange(pid);
+}
+
+export async function ensureProjectCreativeCanvas(db: StudioDb, projectCode: string): Promise<string> {
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(projectCode) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${projectCode}`);
+
+  const bound = db
+    .prepare(
+      `SELECT dreamina_canvas_id FROM episodes
+       WHERE project_code = ? AND dreamina_canvas_id IS NOT NULL AND dreamina_canvas_id != ''
+       ORDER BY episode_num ASC LIMIT 1`,
+    )
+    .get(projectCode) as { dreamina_canvas_id: string } | undefined;
+  if (bound?.dreamina_canvas_id) return bound.dreamina_canvas_id;
+
+  const firstEp = db
+    .prepare("SELECT * FROM episodes WHERE project_code = ? ORDER BY episode_num ASC LIMIT 1")
+    .get(projectCode) as EpisodeRow | undefined;
+  if (firstEp) {
+    return ensureEpisodeCanvas(db, firstEp, proj);
+  }
+
+  const canvasName = `${(proj.project_name || proj.project_code).trim()}_创意工坊`;
+  try {
+    const remoteCanvases = await listDreaminaCanvases();
+    const matched = remoteCanvases.find((c) => c.name === canvasName);
+    if (matched) return matched.projectId;
+  } catch {
+    // ignore listing error and fall back to create
+  }
+
+  const res = await runDreaminaCliWithRetry(
+    ["canvas", "create", canvasName, "--non-interactive", "--format", "json"],
+    { timeoutMs: 30_000, maxAttempts: 3 },
   );
-  ep.dreamina_canvas_id = pid;
-  sseHub.broadcast("episodes:updated", { project_code: ep.project_code });
+  const data = (res.json?.data || {}) as { project?: { projectId?: string } };
+  const pid = data.project?.projectId;
+  if (!pid) {
+    throw new Error(`创建即梦创意画布失败 (${canvasName}): ${extractCliError(res).message}`);
+  }
   return pid;
 }
 
@@ -627,7 +910,7 @@ export async function bindEpisodeBatchCanvas(
   return verifyEpisodeCanvasNodes(db, epUid);
 }
 
-async function ensureAssetImageNode(
+export async function ensureAssetImageNode(
   db: StudioDb,
   canvasId: string,
   absPath: string,
@@ -815,7 +1098,7 @@ function recoverNodeIdFromErrorJson(errorMessage: string | null): string | null 
   }
 }
 
-function extractCliError(res: CliRunResult): { message: string; quoteCredits?: number; isCeilingError?: boolean } {
+export function extractCliError(res: CliRunResult): { message: string; quoteCredits?: number; isCeilingError?: boolean } {
   const errObj = (res.json?.error || {}) as {
     code?: number;
     message?: string;
@@ -851,7 +1134,7 @@ function extractCliError(res: CliRunResult): { message: string; quoteCredits?: n
   };
 }
 
-function extractNodeAndSubmitIds(res: CliRunResult): { nodeId?: string; submitId?: string } {
+export function extractNodeAndSubmitIds(res: CliRunResult): { nodeId?: string; submitId?: string } {
   const data = (res.json?.data || {}) as {
     node?: { nodeId?: string };
     submission?: { submitId?: string };
@@ -952,24 +1235,11 @@ async function waitAndDownloadTake(params: {
     msg: `下载成片 ${fileName}`,
   });
 
-  const dlRes = await runDreaminaCli(
-    [
-      "resource",
-      "download",
-      resourceId,
-      "--project-id",
-      canvasId,
-      "--output",
-      absOut,
-      "--non-interactive",
-      "--format",
-      "json",
-    ],
-    180_000,
-  );
-  if (dlRes.exitCode !== 0 || !fs.existsSync(absOut)) {
-    const info = extractCliError(dlRes);
-    throw new Error(`下载成品失败: ${info.message}`);
+  try {
+    await downloadDreaminaResourceSafe(canvasId, resourceId, absOut, 180_000);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(`下载成品失败: ${msg}`);
   }
 
   const probed = await probeVideoFile(absOut);
@@ -1150,8 +1420,7 @@ export async function verifyEpisodeCanvasNodes(
         }
       }
       if (!rawTake.dreamina_node_id && rawTake.status === "PENDING") {
-        const expectedTitle =
-          rawTake.take_num === 1 ? `${ep.episode_id}_${g.gid}` : `${ep.episode_id}_${g.gid}_T${rawTake.take_num}`;
+        const expectedTitle = buildGroupCanvasTitles(ep, proj, g, rawTake.take_num).videoTitle;
         const matched = remoteVideoByTitle.get(expectedTitle);
         if (matched) {
           db.prepare(
@@ -1220,6 +1489,474 @@ export async function verifyEpisodeCanvasNodes(
   };
 }
 
+export interface SyncCanvasTakeMockNode {
+  nodeId: string;
+  title: string;
+  status: string;
+  resourceId?: string;
+  durationSeconds?: number;
+  localSourcePath?: string;
+}
+
+export interface SyncCanvasTakesResult {
+  ok: boolean;
+  canvasId: string;
+  downloadedCount: number;
+  alreadySyncedCount: number;
+  runningCount: number;
+  items: Array<{
+    group_uid: string;
+    gid: string;
+    take_uid: string;
+    node_id: string;
+    resource_id: string;
+    rel_file_path: string;
+    duration_sec: number;
+    timeline_role: string;
+  }>;
+}
+
+export async function syncEpisodeTakesFromCanvas(
+  db: StudioDb,
+  epUid: string,
+  opts: {
+    dryRun?: boolean;
+    mockRemoteNodes?: SyncCanvasTakeMockNode[];
+    preFetchedRemoteNodes?: RemoteCanvasNode[];
+  } = {},
+): Promise<SyncCanvasTakesResult> {
+  const ep = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(epUid) as EpisodeRow | undefined;
+  if (!ep) throw new Error(`未找到剧集/创意单 ${epUid}`);
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(ep.project_code) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${ep.project_code}`);
+
+  const canvasId = ep.dreamina_canvas_id?.trim();
+  if (!canvasId) {
+    throw new Error("当前作品尚未绑定即梦画布，请先「推送到即梦画布」或从下方拉框绑定已有画布");
+  }
+
+  const epDir = getEpisodeDir(proj, ep.episode_id);
+  const groups = db
+    .prepare("SELECT * FROM draw_groups WHERE ep_uid = ? ORDER BY order_index ASC")
+    .all(epUid) as DrawGroupRow[];
+  if (groups.length === 0) {
+    return { ok: true, canvasId, downloadedCount: 0, alreadySyncedCount: 0, runningCount: 0, items: [] };
+  }
+
+  const groupByUid = new Map(groups.map((g) => [g.group_uid, g]));
+  const existingTakes = db
+    .prepare(
+      `SELECT * FROM video_takes
+       WHERE group_uid IN (SELECT group_uid FROM draw_groups WHERE ep_uid = ?)
+       ORDER BY take_num ASC`,
+    )
+    .all(epUid) as VideoTakeRow[];
+
+  const takeByNodeId = new Map<string, VideoTakeRow>();
+  for (const t of existingTakes) {
+    if (t.dreamina_node_id && !takeByNodeId.has(t.dreamina_node_id)) {
+      takeByNodeId.set(t.dreamina_node_id, t);
+    }
+  }
+
+  const remoteVideoNodes: RemoteCanvasNode[] = opts.dryRun
+    ? (opts.mockRemoteNodes || []).map((m) => ({
+        nodeId: m.nodeId,
+        type: "video",
+        status: m.status,
+        title: m.title,
+      }))
+    : (opts.preFetchedRemoteNodes ?? (await listCanvasNodes(canvasId))).filter((n) => n.type === "video");
+
+  const matchNodeToGroup = (rn: RemoteCanvasNode): DrawGroupRow | undefined => {
+    const knownTake = takeByNodeId.get(rn.nodeId);
+    if (knownTake && groupByUid.has(knownTake.group_uid)) {
+      return groupByUid.get(knownTake.group_uid);
+    }
+    const title = (rn.title || "").trim();
+    const epPrefix = `${ep.episode_id}_`.toLowerCase();
+    if (title.toLowerCase().startsWith(epPrefix)) {
+      const fpMatched = groups.find((g) => {
+        const fp = computeGroupPromptFingerprint(g);
+        return new RegExp(`^${ep.episode_id}_${g.gid}_${fp}(?:$|_)`, "i").test(title);
+      });
+      if (fpMatched) return fpMatched;
+
+      // Legacy fallback only when title carries no foreign 6-hex fingerprint
+      if (!/^[^_]+_G\d+_[0-9a-f]{6}(?:$|_)/i.test(title)) {
+        const byTitle = groups.find((g) => new RegExp(`(?:^|_)${g.gid}(?:$|_)`, "i").test(title));
+        if (byTitle) return byTitle;
+      }
+    }
+    if (groups.length === 1 && !/^(?:CR|EP)\d+_/i.test(title)) {
+      const hasBoundDifferentNode = existingTakes.some(
+        (t) => t.group_uid === groups[0].group_uid && Boolean(t.dreamina_node_id) && t.dreamina_node_id !== rn.nodeId,
+      );
+      if (!hasBoundDifferentNode) return groups[0];
+    }
+    return undefined;
+  };
+
+  let downloadedCount = 0;
+  let alreadySyncedCount = 0;
+  let runningCount = 0;
+  const items: SyncCanvasTakesResult["items"] = [];
+
+  for (const rn of remoteVideoNodes) {
+    const group = matchNodeToGroup(rn);
+    if (!group) continue;
+
+    if (rn.status === "running" || rn.status === "queued" || rn.status === "pending") {
+      runningCount += 1;
+      const matchedTake = takeByNodeId.get(rn.nodeId);
+      if (matchedTake && matchedTake.status !== "COMPLETED") {
+        db.prepare("UPDATE video_takes SET status = 'SUBMITTED', error_message = ? WHERE take_uid = ?").run(
+          "即梦画布云端生成中，完成后系统将自动下载并设为主用 V1",
+          matchedTake.take_uid,
+        );
+      }
+      continue;
+    }
+
+    if (rn.status !== "success") continue;
+
+    let remoteResources: Array<{ resourceId: string; durationSeconds?: number; localSourcePath?: string }> = [];
+    if (opts.dryRun) {
+      const mockNode = (opts.mockRemoteNodes || []).find((m) => m.nodeId === rn.nodeId);
+      if (mockNode?.resourceId) {
+        remoteResources.push({
+          resourceId: mockNode.resourceId,
+          durationSeconds: mockNode.durationSeconds,
+          localSourcePath: mockNode.localSourcePath,
+        });
+      }
+    } else {
+      const showRes = await runDreaminaCliWithRetry(
+        [
+          "node",
+          "show",
+          "--node-id",
+          rn.nodeId,
+          "--project-id",
+          canvasId,
+          "--non-interactive",
+          "--format",
+          "json",
+        ],
+        { timeoutMs: 30_000, maxAttempts: 2 },
+      );
+      if (showRes.exitCode !== 0 || !showRes.json) continue;
+      const dataObj = (showRes.json.data || {}) as {
+        nodes?: Array<{
+          node?: {
+            currentResourceId?: string;
+            resources?: Array<{
+              resourceId?: string;
+              status?: string;
+              video?: { durationSeconds?: number };
+            }>;
+          };
+        }>;
+      };
+      const nodeDetail = dataObj.nodes?.[0]?.node;
+      if (!nodeDetail) continue;
+
+      const rawList = Array.isArray(nodeDetail.resources) ? nodeDetail.resources : [];
+      const seenResIds = new Set<string>();
+      if (nodeDetail.currentResourceId) {
+        const curItem = rawList.find((r) => r.resourceId === nodeDetail.currentResourceId);
+        if (!curItem || curItem.status === "success") {
+          seenResIds.add(nodeDetail.currentResourceId);
+          remoteResources.push({
+            resourceId: nodeDetail.currentResourceId,
+            durationSeconds: curItem?.video?.durationSeconds,
+          });
+        }
+      }
+      for (const r of rawList) {
+        if (r.status === "success" && r.resourceId && !seenResIds.has(r.resourceId)) {
+          seenResIds.add(r.resourceId);
+          remoteResources.push({
+            resourceId: r.resourceId,
+            durationSeconds: r.video?.durationSeconds,
+          });
+        }
+      }
+    }
+
+    for (const resItem of remoteResources) {
+      const groupTakes = db
+        .prepare("SELECT * FROM video_takes WHERE group_uid = ? ORDER BY take_num ASC")
+        .all(group.group_uid) as VideoTakeRow[];
+
+      const alreadySynced = groupTakes.find(
+        (t) =>
+          t.dreamina_resource_id === resItem.resourceId &&
+          t.status === "COMPLETED" &&
+          Boolean(t.rel_file_path) &&
+          fs.existsSync(path.join(epDir, t.rel_file_path!)),
+      );
+      if (alreadySynced) {
+        alreadySyncedCount += 1;
+        continue;
+      }
+
+      // Reuse an uncompleted take bound to this node (or missing file), otherwise append a new take_num
+      let targetTake =
+        groupTakes.find(
+          (t) =>
+            t.dreamina_node_id === rn.nodeId &&
+            (t.status !== "COMPLETED" || !t.dreamina_resource_id || !t.rel_file_path),
+        ) ||
+        groupTakes.find(
+          (t) => !t.dreamina_resource_id && t.status !== "COMPLETED" && groupTakes.length === 1,
+        );
+
+      if (!targetTake) {
+        const nextNum = groupTakes.reduce((mx, t) => Math.max(mx, t.take_num || 0), 0) + 1;
+        const newTakeUid = `${group.group_uid}_take${nextNum}_${crypto.randomUUID().slice(0, 6)}`;
+        let inferredVariantLabel = "";
+        let inferredVariantKey = "";
+        const rawTitle = (rn.title || "").trim();
+        const escapedEpId = ep.episode_id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const escapedGid = group.gid.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const varMatch = rawTitle.match(new RegExp(`^${escapedEpId}_(.+?)_${escapedGid}(?:_s\\d+)?$`, "i"));
+        if (varMatch && varMatch[1] && !/^[0-9a-f]{6}$/i.test(varMatch[1])) {
+          inferredVariantLabel = varMatch[1].replace(/_/g, " ").trim();
+          inferredVariantKey = varMatch[1].trim();
+        }
+        db.prepare(
+          `INSERT INTO video_takes (
+             take_uid, group_uid, take_num, dreamina_node_id, timeline_role, status, variant_key, variant_label
+           ) VALUES (?, ?, ?, ?, 'STANDBY_TRACK', 'SUBMITTED', ?, ?)`,
+        ).run(newTakeUid, group.group_uid, nextNum, rn.nodeId, inferredVariantKey, inferredVariantLabel);
+        targetTake = db.prepare("SELECT * FROM video_takes WHERE take_uid = ?").get(newTakeUid) as VideoTakeRow;
+      }
+
+      const fileName = buildTakeVideoFileName(
+        ep.episode_id,
+        group.gid,
+        targetTake.take_num,
+        targetTake.variant_label || null,
+      );
+      const relFilePath = path.join("05_takes", fileName).replace(/\\/g, "/");
+      const absOut = path.join(epDir, "05_takes", fileName);
+      fs.mkdirSync(path.dirname(absOut), { recursive: true });
+
+      if (opts.dryRun) {
+        if (!resItem.localSourcePath || !fs.existsSync(resItem.localSourcePath)) {
+          throw new Error(`dryRun 缺少 mock 本地视频文件: ${resItem.localSourcePath}`);
+        }
+        fs.copyFileSync(resItem.localSourcePath, absOut);
+      } else {
+        emitTelemetry(epDir, {
+          ep_uid: ep.ep_uid,
+          group_uid: group.group_uid,
+          take_uid: targetTake.take_uid,
+          step: "sync_downloading",
+          msg: `从即梦画布同步拉取成片 ${fileName} (${resItem.resourceId})`,
+        });
+        try {
+          await downloadDreaminaResourceSafe(canvasId, resItem.resourceId, absOut, 180_000);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new Error(`下载远端成片失败 (${group.gid}): ${msg}`);
+        }
+      }
+
+      let probedDuration = resItem.durationSeconds || group.seconds;
+      try {
+        const probed = await probeVideoFile(absOut);
+        if (probed.durationSec > 0) probedDuration = probed.durationSec;
+      } catch {
+        // fallback to reported duration
+      }
+
+      const existingMain = db
+        .prepare(
+          `SELECT take_uid, rel_file_path FROM video_takes
+           WHERE group_uid = ? AND timeline_role = 'MAIN_V1' AND status = 'COMPLETED' AND take_uid != ?`,
+        )
+        .get(group.group_uid, targetTake.take_uid) as { take_uid: string; rel_file_path: string | null } | undefined;
+      const hasValidMain = Boolean(
+        existingMain?.rel_file_path && fs.existsSync(path.join(epDir, existingMain.rel_file_path)),
+      );
+      const role = hasValidMain ? "STANDBY_TRACK" : "MAIN_V1";
+
+      db.prepare(
+        `UPDATE video_takes SET
+           rel_file_path = ?,
+           dreamina_node_id = ?,
+           dreamina_resource_id = ?,
+           actual_duration_sec = ?,
+           timeline_role = ?,
+           is_stale = 0,
+           status = 'COMPLETED',
+           error_message = NULL
+         WHERE take_uid = ?`,
+      ).run(relFilePath, rn.nodeId, resItem.resourceId, probedDuration, role, targetTake.take_uid);
+
+      const resolvedBindings = parseBindingsJson(group.bindings_json);
+      const missingMds = resolvedBindings.filter((b) => Boolean(b.asset_uid));
+      const assetMd5s: string[] = [];
+      for (const rb of missingMds) {
+        const aRow = db.prepare("SELECT file_md5 FROM assets WHERE asset_uid = ?").get(rb.asset_uid) as
+          | { file_md5: string | null }
+          | undefined;
+        if (aRow?.file_md5) assetMd5s.push(aRow.file_md5);
+      }
+      const drawHash = computeDrawHash(group, assetMd5s);
+
+      db.prepare(
+        `UPDATE draw_groups SET
+           h_draw_recorded = COALESCE(h_draw_recorded, ?),
+           status = 'SYNCED',
+           dirty_reason = NULL,
+           updated_at = CURRENT_TIMESTAMP
+         WHERE group_uid = ?`,
+      ).run(drawHash, group.group_uid);
+
+      downloadedCount += 1;
+      items.push({
+        group_uid: group.group_uid,
+        gid: group.gid,
+        take_uid: targetTake.take_uid,
+        node_id: rn.nodeId,
+        resource_id: resItem.resourceId,
+        rel_file_path: relFilePath,
+        duration_sec: probedDuration,
+        timeline_role: role,
+      });
+    }
+  }
+
+  const allCompleted = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM draw_groups g
+       WHERE g.ep_uid = ?
+         AND EXISTS (SELECT 1 FROM video_takes t WHERE t.group_uid = g.group_uid AND t.status = 'COMPLETED')`,
+    )
+    .get(epUid) as { cnt: number };
+  if (groups.length > 0 && allCompleted.cnt >= groups.length) {
+    db.prepare(
+      "UPDATE episodes SET current_gate = 'STAGE_3_TAKES_READY', updated_at = CURRENT_TIMESTAMP WHERE ep_uid = ? AND current_gate IN ('STAGE_0_INIT','STAGE_1_ASSETS_LOCKED','STAGE_2_PROMPTS_LOCKED')",
+    ).run(epUid);
+  }
+
+  writeEpisodeStateSnapshot(db, epUid);
+  sseHub.broadcast("group:status", { ep_uid: epUid });
+  sseHub.broadcast("episodes:updated", { ep_uid: epUid, project_code: ep.project_code });
+
+  return {
+    ok: true,
+    canvasId,
+    downloadedCount,
+    alreadySyncedCount,
+    runningCount,
+    items,
+  };
+}
+
+export async function pollActiveCanvasesOnce(
+  db: StudioDb,
+  opts: {
+    dryRun?: boolean;
+    mockNodesByCanvas?: Map<string, SyncCanvasTakeMockNode[]>;
+  } = {},
+): Promise<{
+  canvasesChecked: number;
+  episodesChecked: number;
+  totalDownloaded: number;
+  totalRunning: number;
+}> {
+  const pendingEpRows = db
+    .prepare(
+      `SELECT DISTINCT e.ep_uid, e.dreamina_canvas_id
+       FROM episodes e
+       JOIN draw_groups g ON g.ep_uid = e.ep_uid
+       JOIN video_takes t ON t.group_uid = g.group_uid
+       WHERE COALESCE(e.dreamina_canvas_id, '') != ''
+         AND t.status IN ('PENDING', 'SUBMITTED', 'RUNNING', 'AWAITING_APPROVAL')`,
+    )
+    .all() as Array<{ ep_uid: string; dreamina_canvas_id: string }>;
+
+  if (pendingEpRows.length === 0) {
+    return { canvasesChecked: 0, episodesChecked: 0, totalDownloaded: 0, totalRunning: 0 };
+  }
+
+  const epsByCanvas = new Map<string, string[]>();
+  for (const row of pendingEpRows) {
+    const cid = row.dreamina_canvas_id.trim();
+    if (!cid) continue;
+    const list = epsByCanvas.get(cid) || [];
+    list.push(row.ep_uid);
+    epsByCanvas.set(cid, list);
+  }
+
+  let canvasesChecked = 0;
+  let episodesChecked = 0;
+  let totalDownloaded = 0;
+  let totalRunning = 0;
+
+  for (const [canvasId, epUids] of epsByCanvas.entries()) {
+    canvasesChecked += 1;
+    let remoteNodes: RemoteCanvasNode[] | undefined;
+    let mockNodes: SyncCanvasTakeMockNode[] | undefined;
+    if (opts.dryRun) {
+      mockNodes = opts.mockNodesByCanvas?.get(canvasId) || [];
+    } else {
+      try {
+        remoteNodes = await listCanvasNodes(canvasId);
+      } catch {
+        continue;
+      }
+    }
+
+    await runWithConcurrency(epUids, 3, async (epUid) => {
+      episodesChecked += 1;
+      try {
+        const res = await syncEpisodeTakesFromCanvas(db, epUid, {
+          dryRun: opts.dryRun,
+          mockRemoteNodes: mockNodes,
+          preFetchedRemoteNodes: remoteNodes,
+        });
+        totalDownloaded += res.downloadedCount;
+        totalRunning += res.runningCount;
+      } catch {
+        // tolerate individual episode sync transient errors during background polling
+      }
+    });
+  }
+
+  return { canvasesChecked, episodesChecked, totalDownloaded, totalRunning };
+}
+
+export function startCanvasAutoSyncPoller(db: StudioDb, intervalMs = 12_000): () => void {
+  let inFlight = false;
+  const timer = setInterval(() => {
+    if (inFlight) return;
+    inFlight = true;
+    void pollActiveCanvasesOnce(db)
+      .catch(() => {})
+      .finally(() => {
+        inFlight = false;
+      });
+  }, intervalMs);
+  if (typeof timer.unref === "function") {
+    timer.unref();
+  }
+  return () => clearInterval(timer);
+}
+
+function parseBindingsJson(raw: string | null | undefined): GroupBinding[] {
+  if (!raw) return [];
+  try {
+    return JSON.parse(raw) as GroupBinding[];
+  } catch {
+    return [];
+  }
+}
+
 export async function runDrawForGroup(
   db: StudioDb,
   groupUid: string,
@@ -1233,12 +1970,18 @@ export async function runDrawForGroup(
 ): Promise<{ takes: VideoTakeRow[]; dryRunReports?: unknown[] }> {
   const group = db.prepare("SELECT * FROM draw_groups WHERE group_uid = ?").get(groupUid) as DrawGroupRow | undefined;
   if (!group) throw new Error(`未找到单元 ${groupUid}`);
-  if (!opts.dryRun && group.human_locked !== 1) {
-    throw new Error(`单元 ${group.gid} 尚未【锁本放行】，禁止抽卡`);
-  }
 
   const ep = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(group.ep_uid) as EpisodeRow;
   const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(ep.project_code) as ProjectRow;
+  const isCreativeItem = proj.workspace_mode === "creative" || ep.source_type !== "DRAMA_EPISODE";
+  if (!opts.dryRun && !isCreativeItem && group.human_locked !== 1) {
+    throw new Error(`单元 ${group.gid} 尚未【锁本放行】，禁止抽卡`);
+  }
+  if (!opts.dryRun && isCreativeItem && group.human_locked !== 1) {
+    db.prepare("UPDATE draw_groups SET human_locked = 1, updated_at = CURRENT_TIMESTAMP WHERE group_uid = ?").run(
+      groupUid,
+    );
+  }
   const projectDir = getProjectDir(proj);
   const epDir = getEpisodeDir(proj, ep.episode_id);
 
@@ -1253,53 +1996,92 @@ export async function runDrawForGroup(
     .prepare("SELECT * FROM assets WHERE project_code = ? AND (episode_id = ? OR episode_id IS NULL)")
     .all(proj.project_code, ep.episode_id) as AssetRow[];
   const assetByTag = new Map<string, AssetRow>();
+  const assetByUid = new Map<string, AssetRow>();
   for (const a of epAssets) {
+    assetByUid.set(a.asset_uid, a);
     if (!assetByTag.has(a.tag_name) || a.episode_id !== null) {
       assetByTag.set(a.tag_name, a);
     }
   }
 
-  // Verify every bound asset exists on disk
-  const resolvedRefs: Array<{ tag: string; absPath: string; md5: string }> = [];
-  for (const b of bindings) {
-    const asset = assetByTag.get(b.tag);
+  const videoMode = group.video_mode || "multimodal_ref";
+  const isFrameGuidedMode = videoMode === "first_frame" || videoMode === "first_last_frame";
+
+  const resolveReadyFrameAsset = (uid: string | null, label: string): { asset: AssetRow; absPath: string; md5: string } | null => {
+    if (!uid) return null;
+    const asset = assetByUid.get(uid);
     if (!asset || asset.status !== "READY" || !asset.rel_path || !asset.file_md5) {
-      throw new Error(`参考图 ${b.tag} 缺失或未就绪，无法抽卡`);
+      throw new Error(`${label} (${uid}) 缺失或未就绪，无法抽卡`);
     }
     const absPath = path.isAbsolute(asset.rel_path) ? asset.rel_path : path.join(projectDir, asset.rel_path);
     if (!fs.existsSync(absPath)) {
-      throw new Error(`参考图文件不存在: ${absPath}`);
+      throw new Error(`${label}文件不存在: ${absPath}`);
     }
-    resolvedRefs.push({ tag: b.tag, absPath, md5: asset.file_md5 });
+    return { asset, absPath, md5: asset.file_md5 };
+  };
+
+  let keyframeResolved: { asset: AssetRow; absPath: string; md5: string } | null = null;
+  let endframeResolved: { asset: AssetRow; absPath: string; md5: string } | null = null;
+  if (isFrameGuidedMode) {
+    keyframeResolved = resolveReadyFrameAsset(group.keyframe_asset_uid, "首帧定妆图");
+    if (!keyframeResolved) {
+      throw new Error(`单元 ${group.gid} 设为 ${videoMode} 模式，请先生成或绑定首帧定妆图`);
+    }
+    if (videoMode === "first_last_frame" && group.endframe_asset_uid) {
+      endframeResolved = resolveReadyFrameAsset(group.endframe_asset_uid, "尾帧定妆图");
+    }
+  }
+
+  // Verify every bound asset exists on disk (multimodal_ref mode)
+  const resolvedRefs: Array<{ tag: string; absPath: string; md5: string }> = [];
+  if (!isFrameGuidedMode) {
+    for (const b of bindings) {
+      const asset = assetByTag.get(b.tag);
+      if (!asset || asset.status !== "READY" || !asset.rel_path || !asset.file_md5) {
+        throw new Error(`参考图 ${b.tag} 缺失或未就绪，无法抽卡`);
+      }
+      const absPath = path.isAbsolute(asset.rel_path) ? asset.rel_path : path.join(projectDir, asset.rel_path);
+      if (!fs.existsSync(absPath)) {
+        throw new Error(`参考图文件不存在: ${absPath}`);
+      }
+      resolvedRefs.push({ tag: b.tag, absPath, md5: asset.file_md5 });
+    }
   }
 
   const drawHash = computeDrawHash(
-    group,
+    {
+      ...group,
+      video_mode: videoMode,
+      keyframe_md5: keyframeResolved?.md5 ?? null,
+      endframe_md5: endframeResolved?.md5 ?? null,
+    },
     resolvedRefs.map((r) => r.md5),
   );
 
   // Dry-run mode: verify CLI validation locally without spending credits or creating remote nodes
   if (opts.dryRun) {
     const duration = Math.max(4, Math.min(30, Math.ceil(group.seconds)));
+    const dryRefCount = isFrameGuidedMode ? (endframeResolved ? 2 : 1) : resolvedRefs.length;
+    const dryCliMode = isFrameGuidedMode ? "first_last_frame" : dryRefCount > 0 ? "m2v" : "t2v";
     const args = [
       "node",
       "create",
       "video",
       "--dry-run",
       "--mode",
-      resolvedRefs.length > 0 ? "m2v" : "t2v",
+      dryCliMode,
       "--model",
       group.model || proj.default_model,
       "--ratio",
       group.aspect || proj.aspect_ratio,
       "--resolution",
-      group.resolution || proj.resolution,
+      resolveCliResolutionForModel(group.model || proj.default_model, group.resolution || proj.resolution),
       "--duration",
       String(duration),
       "--count",
       "1",
       "--prompt",
-      group.prompt_text,
+      ensureCleanFeedVisualGuard(stripPromptDialogueGlosses(group.prompt_text)),
       "--title",
       `${proj.project_code}_${ep.episode_id}_${group.gid}_dryrun`,
       "--submit-id",
@@ -1310,7 +2092,7 @@ export async function runDrawForGroup(
       "--format",
       "json",
     ];
-    for (let i = 0; i < resolvedRefs.length; i += 1) {
+    for (let i = 0; i < dryRefCount; i += 1) {
       args.push("--ref", `res:00000000-0000-0000-0000-${String(i + 1).padStart(12, "0")}`);
     }
     const res = await runDreaminaCli(args, 20_000);
@@ -1397,8 +2179,10 @@ export async function runDrawForGroup(
     );
     const nextImageIndexRef = { value: remoteImageNodeIds.size };
     const meta = getCanvasBatchMeta(proj.project_name, ep.episode_num, getProjectMaxEpisodeNum(db, ep.project_code));
-    const epRowIndex = (Math.max(1, ep.episode_num) - 1) % 10;
-    const rowY = 900 + epRowIndex * 2000;
+    const epRowIndex = isCreativeScope(proj, ep)
+      ? Math.max(1, ep.episode_num) - 1
+      : (Math.max(1, ep.episode_num) - 1) % 10;
+    const rowY = 900 + epRowIndex * (isCreativeScope(proj, ep) ? 1800 : 2000);
 
     if (opts.stageOnly || opts.extraTake) {
       await ensureEpisodeHeaderTextNode(epDir, canvasId, ep, proj, meta, rowY, remoteNodes);
@@ -1407,6 +2191,52 @@ export async function runDrawForGroup(
     // Upload assets with bounded concurrency (3), ensure real image nodes on top row (y=0), and build tag -> nodeId map
     const tagToNodeId = new Map<string, string>();
     const refNodeIdSet = new Set<string>();
+    const frameNodeIds: string[] = [];
+
+    if (isFrameGuidedMode && keyframeResolved) {
+      const frameList = [
+        { slotLabel: "首帧", ...keyframeResolved },
+        ...(endframeResolved ? [{ slotLabel: "尾帧", ...endframeResolved }] : []),
+      ];
+      for (const fr of frameList) {
+        const cleanTitle = fr.asset.tag_name.replace(/^@/, "");
+        emitTelemetry(epDir, {
+          ep_uid: ep.ep_uid,
+          group_uid: groupUid,
+          step: "uploading_ref",
+          msg: `上传${fr.slotLabel}定妆图节点: ${cleanTitle}`,
+        });
+        const frameNode = await ensureAssetImageNode(
+          db,
+          canvasId,
+          fr.absPath,
+          fr.md5,
+          cleanTitle,
+          remoteImageNodeIds,
+          nextImageIndexRef,
+          (msg) =>
+            emitTelemetry(epDir, {
+              ep_uid: ep.ep_uid,
+              group_uid: groupUid,
+              step: "retrying_ref",
+              msg,
+            }),
+        );
+        if (!remoteIds.has(frameNode.nodeId)) {
+          remoteIds.add(frameNode.nodeId);
+          if (opts.sharedRemoteNodes) {
+            opts.sharedRemoteNodes.push({
+              nodeId: frameNode.nodeId,
+              type: "image",
+              status: "ready",
+              title: cleanTitle,
+            });
+          }
+        }
+        frameNodeIds.push(frameNode.nodeId);
+      }
+    }
+
     const inFlightByMd5 = new Map<string, Promise<{ resourceId: string; nodeId: string }>>();
     const uploadResults = await runWithConcurrency(resolvedRefs, 3, async (r, i) => {
       const cleanTitle = r.tag.replace(/^@/, "");
@@ -1464,24 +2294,38 @@ export async function runDrawForGroup(
     }
     const epAspect = group.aspect || proj.aspect_ratio || "9:16";
     const groupBaseX = 420 + Math.round((group.order_index - 1) * 420);
-    const stagingCheck = evaluateStagingImageNeed({
-      promptText: group.prompt_text,
-      bindings,
-      assetCategoriesByTag,
-    });
+    const stagingCheck = isFrameGuidedMode
+      ? { needed: false, reason: "not_needed" as const, characterCount: 0 }
+      : evaluateStagingImageNeed({
+          promptText: group.prompt_text,
+          bindings,
+          assetCategoriesByTag,
+          requireSceneAsset: isCreativeScope(proj, ep),
+        });
 
-    let compiledPrompt = compilePromptWithNodeRefs(group.prompt_text, tagToNodeId);
-    const videoRefNodeIds = [...refNodeIds];
+    let compiledPrompt = isFrameGuidedMode
+      ? ensureCleanFeedVisualGuard(stripPromptDialogueGlosses(group.prompt_text)).replace(
+          /@([A-Za-z0-9_\u4e00-\u9fa5-]+)/g,
+          "$1",
+        )
+      : compilePromptWithNodeRefs(group.prompt_text, tagToNodeId);
+    const videoRefNodeIds = isFrameGuidedMode ? frameNodeIds : [...refNodeIds];
+    const baseGroupTitles = buildGroupCanvasTitles(ep, proj, group, 1);
     let ensuredStagingNode: { nodeId: string; title: string } | null = null;
-    const ensureGroupStagingShell = async () => {
-      if (ensuredStagingNode) return ensuredStagingNode;
+    const ensureGroupStagingShell = async (runAndWait = false) => {
+      if (isFrameGuidedMode) return null;
+      if (ensuredStagingNode && (!runAndWait || ensuredStagingNode.nodeId)) {
+        if (!runAndWait) return ensuredStagingNode;
+      }
       if (!stagingCheck.needed || refNodeIds.length === 0) return null;
-      const stagingTitle = `${ep.episode_id}_${group.gid}_站位图`;
+      const stagingTitle = baseGroupTitles.stagingTitle;
       emitTelemetry(epDir, {
         ep_uid: ep.ep_uid,
         group_uid: groupUid,
-        step: "staging_layout_shell",
-        msg: `搭建首帧站位图空壳 ${stagingTitle} (${stagingCheck.reason} · 不扣费)`,
+        step: runAndWait ? "staging_layout_generate" : "staging_layout_shell",
+        msg: runAndWait
+          ? `显式先生成场景/站位定妆图 ${stagingTitle} (${stagingCheck.reason})`
+          : `搭建首帧站位图空壳 ${stagingTitle} (${stagingCheck.reason} · 不扣费)`,
       });
       const stagingPrompt = buildStagingImagePrompt(group.prompt_text, epAspect, tagToNodeId);
       const created = await ensureStagingImageShellNode({
@@ -1494,6 +2338,9 @@ export async function runDrawForGroup(
         nodeX: groupBaseX,
         rowY,
         remoteNodes,
+        stagingTitle,
+        runAndWait,
+        creditCeiling: Math.max(20, proj.credit_ceiling_per_take),
         onRetry: (msg) =>
           emitTelemetry(epDir, {
             ep_uid: ep.ep_uid,
@@ -1512,7 +2359,7 @@ export async function runDrawForGroup(
     };
 
     if (opts.stageOnly || opts.extraTake) {
-      await ensureGroupStagingShell();
+      await ensureGroupStagingShell(!opts.stageOnly);
     }
     const newlyStagedNodeIds: string[] = [];
 
@@ -1550,8 +2397,12 @@ export async function runDrawForGroup(
       }
 
       const duration = Math.max(4, Math.min(30, Math.ceil(group.seconds)));
-      const mode = videoRefNodeIds.length > 0 ? "m2v" : "t2v";
-      const nodeTitle = n === 1 ? `${ep.episode_id}_${group.gid}` : `${ep.episode_id}_${group.gid}_T${n}`;
+      const mode = isFrameGuidedMode
+        ? "first_last_frame"
+        : videoRefNodeIds.length > 0
+          ? "m2v"
+          : "t2v";
+      const nodeTitle = buildGroupCanvasTitles(ep, proj, group, n).videoTitle;
       const nodeX = groupBaseX;
       const nodeY = rowY + 660 + (n - 1) * 660;
 
@@ -1573,7 +2424,7 @@ export async function runDrawForGroup(
           "--ratio",
           epAspect,
           "--resolution",
-          group.resolution || proj.resolution,
+          resolveCliResolutionForModel(group.model || proj.default_model, group.resolution || proj.resolution),
           "--duration",
           String(duration),
           "--count",
@@ -1671,7 +2522,7 @@ export async function runDrawForGroup(
         continue;
       }
 
-      await ensureGroupStagingShell();
+      await ensureGroupStagingShell(true);
       const submitId = take.dreamina_submit_id || crypto.randomUUID();
       if (!take.dreamina_submit_id) {
         db.prepare("UPDATE video_takes SET dreamina_submit_id = ? WHERE take_uid = ?").run(submitId, takeUid);
@@ -1684,13 +2535,13 @@ export async function runDrawForGroup(
         "--project-id",
         canvasId,
         "--mode",
-        videoRefNodeIds.length > 0 ? "m2v" : "t2v",
+        isFrameGuidedMode ? "first_last_frame" : videoRefNodeIds.length > 0 ? "m2v" : "t2v",
         "--model",
         group.model || proj.default_model,
         "--ratio",
         epAspect,
         "--resolution",
-        group.resolution || proj.resolution,
+        resolveCliResolutionForModel(group.model || proj.default_model, group.resolution || proj.resolution),
         "--duration",
         String(duration),
         "--count",
@@ -1850,10 +2701,13 @@ export async function approveAndResumeTake(
   const canvasId = ep.dreamina_canvas_id;
   if (!canvasId) throw new Error("缺少即梦画布 ID");
 
-  // Auto-generate upstream staging image shell right before video generation if still empty
-  const stagingTitle = `${ep.episode_id}_${group.gid}_站位图`;
+  // Auto-generate upstream staging image shell right before video generation if still empty (multimodal mode only)
+  const stagingTitle = buildGroupCanvasTitles(ep, proj, group, take.take_num || 1).stagingTitle;
   const remoteNodes = await listCanvasNodes(canvasId);
-  const stagingNode = remoteNodes.find((n) => n.type === "image" && n.title === stagingTitle);
+  const stagingNode =
+    group.video_mode === "first_frame" || group.video_mode === "first_last_frame"
+      ? undefined
+      : remoteNodes.find((n) => n.type === "image" && n.title === stagingTitle);
   if (stagingNode && stagingNode.status !== "success") {
     emitTelemetry(epDir, {
       ep_uid: ep.ep_uid,
@@ -3014,5 +3868,816 @@ export async function auditProjectCanvases(
       totalMissingVideos: auditBatches.reduce((s, x) => s + x.missingVideoTitles.length, 0),
     },
     batches: auditBatches,
+  };
+}
+
+export interface MatrixPushCellResult {
+  variantName: string;
+  gid: string;
+  promptText: string;
+  refNodeIds: string[];
+  nodeId: string | null;
+  status: "STAGED" | "SUBMITTED" | "DRY_RUN" | "FAILED";
+  error?: string;
+  takeUid?: string | null;
+  variantKey?: string;
+  copyIndex?: number;
+  targetLanguage?: string;
+}
+
+function splitAssetTagParts(tag: string): { atTag: string; baseName: string; modifier: string } {
+  const atTag = tag.startsWith("@") ? tag.trim() : `@${tag.trim()}`;
+  const bare = atTag.replace(/^@+/, "");
+  const m = bare.match(/^([^-_—·\s]+)[-_—·\s]+(.+)$/);
+  return {
+    atTag,
+    baseName: (m?.[1] || bare).trim(),
+    modifier: (m?.[2] || "").trim(),
+  };
+}
+
+export function harmonizeSwappedAssetPrompt(
+  promptText: string,
+  fromTag: string,
+  toTag: string,
+  toAlias?: string | null,
+): string {
+  const fromParts = splitAssetTagParts(fromTag);
+  const toParts = splitAssetTagParts(toTag);
+  let out = promptText.split(fromParts.atTag).join(toParts.atTag);
+
+  if (fromParts.modifier.length >= 2 && toParts.modifier.length >= 2 && fromParts.modifier !== toParts.modifier) {
+    out = out.split(fromParts.modifier).join(toParts.modifier);
+  }
+  if (fromParts.baseName.length >= 2 && toParts.baseName.length >= 2 && fromParts.baseName !== toParts.baseName) {
+    const escaped = fromParts.baseName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = out.replace(new RegExp(`(?<!@)${escaped}`, "g"), toAlias?.trim() || toParts.baseName);
+  }
+
+  const guardLine = `【换装一致性】${toParts.atTag}${toAlias ? `（${toAlias}）` : ""}的服装、发型与外观细节严格以最新绑定参考图为准，严禁沿用替换前旧造型。`;
+  if (!out.includes(`【换装一致性】${toParts.atTag}`)) {
+    out = `${out.trim()}\n${guardLine}`;
+  }
+  return out;
+}
+
+export function applyStyleAndHookOverrides(
+  promptText: string,
+  opts: { hookOverride?: string; styleOverride?: string },
+): string {
+  let out = promptText;
+  const styleText = opts.styleOverride?.trim();
+  const hookText = opts.hookOverride?.trim();
+  if (styleText) {
+    if (/【画面风格与环境】/.test(out)) {
+      out = out.replace(/(【画面风格与环境】[^\n]*\n?)/, `$1【变体画风微调】${styleText}\n`);
+    } else {
+      out = `【变体画风微调】${styleText}\n${out}`;
+    }
+  }
+  if (hookText) {
+    if (/【逐镜画面与声音】/.test(out)) {
+      out = out.replace(/(【逐镜画面与声音】[^\n]*\n?)/, `$1【变体前3秒Hook强开场】${hookText}\n`);
+    } else {
+      out = `【变体前3秒Hook强开场】${hookText}\n${out}`;
+    }
+  }
+  return out;
+}
+
+async function translatePromptDialogueForVariant(
+  promptText: string,
+  targetLanguage: string,
+  providerId?: string,
+): Promise<string> {
+  const cleanTarget = targetLanguage.trim();
+  if (!cleanTarget || cleanTarget === "原语言") return promptText;
+  const langInfo = resolveDialogueLanguage(cleanTarget);
+  const langHeaderMatch = promptText.match(/对白语言[：:]\s*([^\n；;。]+)/);
+  const currentLang = langHeaderMatch?.[1]?.trim() || "";
+  if (currentLang && currentLang.toLowerCase() === langInfo.language.toLowerCase()) {
+    return promptText;
+  }
+
+  let out = promptText;
+  if (langInfo.isSilent) {
+    out = out.replace(
+      /(对白语言[：:])[^\n]*/,
+      "$1 无对白；全程不开口说话，仅靠表演动作、环境音与BGM推进",
+    );
+    if (!/对白语言[：:]/.test(out)) {
+      out = `对白语言：无对白；全程不开口说话，仅靠表演动作与音效推进\n${out}`;
+    }
+    return out;
+  }
+
+  // Locate quoted speech segments on performance/dialogue lines
+  const lines = out.split(/\r?\n/);
+  const targets: Array<{ lineIdx: number; start: number; end: number; openQ: string; closeQ: string; inner: string }> = [];
+  lines.forEach((line, lineIdx) => {
+    const t = line.trim();
+    if (!t || /^【/.test(t) || /^对白语言[：:]/.test(t) || /^注[：:]/.test(t)) return;
+    const re = /([“"])([^”"\n]{1,280})([”"])/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(line)) !== null) {
+      if (m[2].includes("MISSING_ASSET") || m[2].includes("{{node:")) continue;
+      targets.push({
+        lineIdx,
+        start: m.index,
+        end: m.index + m[0].length,
+        openQ: m[1],
+        closeQ: m[3],
+        inner: m[2],
+      });
+    }
+  });
+
+  if (targets.length > 0) {
+    try {
+      const resp = await invokeSelectedLlm(
+        providerId,
+        [
+          `你是专业短剧出海多语种台词译配导演。`,
+          `请将下列台词数组精准、地道地翻译为【${langInfo.language}】，保留情绪张力与口语节奏，长度尽量贴合原台词节奏。`,
+          `严格只输出 JSON 对象：{"translations": ["译文1", ...]}，数组长度必须严格等于 ${targets.length}。`,
+        ].join("\n"),
+        [
+          {
+            role: "user",
+            content: JSON.stringify({
+              targetLanguage: langInfo.language,
+              lines: targets.map((t) => t.inner),
+            }),
+          },
+        ],
+        getRepoRoot(),
+      );
+      const parsed = extractJsonObject(resp.text);
+      const translated = Array.isArray(parsed.translations) ? parsed.translations.map(String) : [];
+      if (translated.length === targets.length) {
+        // Apply replacements backwards per line so indices stay exact
+        for (let i = targets.length - 1; i >= 0; i -= 1) {
+          const item = targets[i];
+          const tr = (translated[i] || "").replace(/[“”"]/g, "").trim();
+          if (!tr) continue;
+          const line = lines[item.lineIdx];
+          lines[item.lineIdx] =
+            line.slice(0, item.start) + `${item.openQ}${tr}${item.closeQ}` + line.slice(item.end);
+        }
+        out = lines.join("\n");
+      }
+    } catch {
+      // Fallback: still update header declaration cleanly
+    }
+  }
+
+  if (/对白语言[：:]/.test(out)) {
+    out = out.replace(/(对白语言[：:])[^\n]*/, `$1 ${langInfo.language}；仅引号内为实际发声台词。`);
+  } else if (/【人物声音】/.test(out)) {
+    out = out.replace(/(【人物声音】[^\n]*\n)/, `$1对白语言：${langInfo.language}；仅引号内为实际发声台词。\n`);
+  } else {
+    out = `对白语言：${langInfo.language}；仅引号内为实际发声台词。\n${out}`;
+  }
+  return out;
+}
+
+export async function pushCreativeMatrixToDreamina(
+  db: StudioDb,
+  epUid: string,
+  params: {
+    mode?: "stage_only" | "run";
+    canvasId?: string;
+    model?: string;
+    resolution?: string;
+    dryRun?: boolean;
+    providerId?: string;
+    creditBudgetTotal?: number;
+    variants: MatrixFissionVariantInput[];
+  },
+): Promise<{
+  ok: boolean;
+  mode: "stage_only" | "run";
+  canvasId: string;
+  webUrl: string;
+  uploadedAssetsCount: number;
+  totalNodes: number;
+  succeededNodes: number;
+  failedNodes: number;
+  results: MatrixPushCellResult[];
+}> {
+  const ep = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(epUid) as EpisodeRow | undefined;
+  if (!ep) throw new Error(`未找到创意单 ${epUid}`);
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(ep.project_code) as ProjectRow | undefined;
+  if (!proj) throw new Error(`未找到项目 ${ep.project_code}`);
+  const groups = db
+    .prepare("SELECT * FROM draw_groups WHERE ep_uid = ? ORDER BY order_index ASC")
+    .all(epUid) as DrawGroupRow[];
+  if (groups.length === 0) {
+    throw new Error("当前创意单暂无任何镜头卡，请先生成分镜与提示词");
+  }
+
+  const projectDir = getProjectDir(proj);
+  const epDir = getEpisodeDir(proj, ep.episode_id);
+  const mode: "stage_only" | "run" = params.mode === "run" ? "run" : "stage_only";
+  const allAssets = db
+    .prepare("SELECT * FROM assets WHERE project_code = ? AND (episode_id = ? OR episode_id IS NULL) AND status = 'READY'")
+    .all(proj.project_code, ep.episode_id) as AssetRow[];
+
+  const assetByUid = new Map<string, AssetRow>();
+  const assetByTag = new Map<string, AssetRow>();
+  for (const a of allAssets) {
+    assetByUid.set(a.asset_uid, a);
+    if (!assetByTag.has(a.tag_name) || a.episode_id !== null) {
+      assetByTag.set(a.tag_name, a);
+    }
+  }
+
+  const resolveAssetOnDisk = (a: AssetRow): { absPath: string; md5: string } | null => {
+    if (!a.rel_path) return null;
+    const absPath = path.isAbsolute(a.rel_path) ? a.rel_path : path.join(projectDir, a.rel_path);
+    if (!fs.existsSync(absPath)) return null;
+    const md5 = a.file_md5 || crypto.createHash("md5").update(fs.readFileSync(absPath)).digest("hex");
+    return { absPath, md5 };
+  };
+
+  const variants =
+    Array.isArray(params.variants) && params.variants.length > 0
+      ? params.variants
+      : [{ name: "原版", replacements: [] }];
+
+  let targetCanvasId = params.canvasId?.trim() || ep.dreamina_canvas_id || "";
+  let remoteImageNodeIds = new Set<string>();
+  const nextImageIndexRef = { value: 0 };
+
+  if (params.dryRun) {
+    targetCanvasId = targetCanvasId || "DRY_RUN_CANVAS";
+  } else {
+    if (!targetCanvasId) {
+      targetCanvasId = await ensureProjectCreativeCanvas(db, proj.project_code);
+    }
+    const remoteNodes = await listCanvasNodes(targetCanvasId);
+    remoteImageNodeIds = new Set(remoteNodes.filter((n) => n.type === "image").map((n) => n.nodeId));
+    nextImageIndexRef.value = remoteImageNodeIds.size;
+    if (!ep.dreamina_canvas_id) {
+      db.prepare("UPDATE episodes SET dreamina_canvas_id = ?, updated_at = CURRENT_TIMESTAMP WHERE ep_uid = ?").run(
+        targetCanvasId,
+        ep.ep_uid,
+      );
+    }
+  }
+
+  // Gather all unique assets referenced across all base groups + variants
+  const neededAssets = new Map<string, { asset: AssetRow; absPath: string; md5: string }>();
+  const registerNeededAsset = (a?: AssetRow) => {
+    if (!a || neededAssets.has(a.asset_uid)) return;
+    const disk = resolveAssetOnDisk(a);
+    if (disk) {
+      neededAssets.set(a.asset_uid, { asset: a, ...disk });
+    }
+  };
+
+  for (const g of groups) {
+    let bindings: GroupBinding[] = [];
+    try {
+      bindings = JSON.parse(g.bindings_json || "[]") as GroupBinding[];
+    } catch {
+      bindings = [];
+    }
+    for (const b of bindings) {
+      registerNeededAsset((b.asset_uid ? assetByUid.get(b.asset_uid) : undefined) || assetByTag.get(b.tag));
+    }
+    for (const m of g.prompt_text.matchAll(/@([A-Za-z0-9_\u4e00-\u9fa5-]+)/g)) {
+      registerNeededAsset(assetByTag.get(`@${m[1]}`));
+    }
+    if (g.keyframe_asset_uid) registerNeededAsset(assetByUid.get(g.keyframe_asset_uid));
+    if (g.endframe_asset_uid) registerNeededAsset(assetByUid.get(g.endframe_asset_uid));
+  }
+  for (const v of variants) {
+    for (const rep of v.replacements || []) {
+      registerNeededAsset(assetByUid.get(rep.toAssetUid));
+    }
+  }
+
+  const assetUidToNodeId = new Map<string, string>();
+  const tagToNodeId = new Map<string, string>();
+  let uploadedAssetsCount = 0;
+
+  if (params.dryRun) {
+    for (const [uid, entry] of neededAssets.entries()) {
+      const fakeId = `dry_node_${entry.asset.tag_name.replace(/^@/, "")}`;
+      assetUidToNodeId.set(uid, fakeId);
+      tagToNodeId.set(entry.asset.tag_name, fakeId);
+    }
+    uploadedAssetsCount = neededAssets.size;
+  } else {
+    const assetList = [...neededAssets.values()];
+    const uploaded = await runWithConcurrency(assetList, 3, async (entry) => {
+      const cleanTitle = entry.asset.tag_name.replace(/^@/, "");
+      const node = await ensureAssetImageNode(
+        db,
+        targetCanvasId,
+        entry.absPath,
+        entry.md5,
+        cleanTitle,
+        remoteImageNodeIds,
+        nextImageIndexRef,
+        (msg) => emitTelemetry(epDir, { ep_uid: ep.ep_uid, step: "matrix_upload_asset", msg }),
+      );
+      remoteImageNodeIds.add(node.nodeId);
+      return { entry, nodeId: node.nodeId };
+    });
+    for (const u of uploaded) {
+      assetUidToNodeId.set(u.entry.asset.asset_uid, u.nodeId);
+      tagToNodeId.set(u.entry.asset.tag_name, u.nodeId);
+    }
+    uploadedAssetsCount = uploaded.length;
+  }
+
+  const results: MatrixPushCellResult[] = [];
+  const epAspect = groups[0]?.aspect || proj.aspect_ratio || "9:16";
+  const maxCopiesAcrossVariants = variants.reduce(
+    (mx, v) => Math.max(mx, Math.max(1, Math.min(4, Math.round(v.takesCount || 1)))),
+    1,
+  );
+  const translatedPromptCache = new Map<string, string>();
+  const perTakeCeiling = Math.max(1, proj.credit_ceiling_per_take || 300);
+  const creditBudgetTotal = Number(params.creditBudgetTotal || 0);
+  let cumulativeCeilingSpent = 0;
+
+  for (let vIdx = 0; vIdx < variants.length; vIdx += 1) {
+    const variant = variants[vIdx];
+    const rowY = 560 + vIdx * 640;
+    const copiesCount = Math.max(1, Math.min(4, Math.round(variant.takesCount || 1)));
+    const harmonize = variant.harmonizeOutfit !== false;
+    const targetLanguage = variant.targetLanguage?.trim() || "";
+    const swapPairs: Array<{ fromTag: string; toAsset: AssetRow }> = [];
+    for (const rep of variant.replacements || []) {
+      const toAsset = assetByUid.get(rep.toAssetUid);
+      if (!toAsset || !rep.fromTag) continue;
+      const fromTag = rep.fromTag.startsWith("@") ? rep.fromTag : `@${rep.fromTag}`;
+      swapPairs.push({ fromTag, toAsset });
+    }
+
+    for (let gIdx = 0; gIdx < groups.length; gIdx += 1) {
+      const g = groups[gIdx];
+      let effectivePrompt = g.prompt_text;
+      let cellImpactedBySwap = false;
+
+      for (const sp of swapPairs) {
+        if (effectivePrompt.includes(sp.fromTag) || effectivePrompt.includes(sp.fromTag.replace(/^@/, ""))) {
+          effectivePrompt = harmonize
+            ? harmonizeSwappedAssetPrompt(effectivePrompt, sp.fromTag, sp.toAsset.tag_name, sp.toAsset.script_alias)
+            : effectivePrompt.split(sp.fromTag).join(sp.toAsset.tag_name);
+          cellImpactedBySwap = true;
+        }
+      }
+
+      if (variant.styleOverride?.trim() || variant.hookOverride?.trim()) {
+        effectivePrompt = applyStyleAndHookOverrides(effectivePrompt, {
+          styleOverride: variant.styleOverride,
+          hookOverride: variant.hookOverride,
+        });
+      }
+
+      if (targetLanguage && targetLanguage !== "原语言") {
+        const cacheKey = `${g.group_uid}::${targetLanguage}::${effectivePrompt}`;
+        const cached = translatedPromptCache.get(cacheKey);
+        if (cached) {
+          effectivePrompt = cached;
+        } else if (params.dryRun) {
+          effectivePrompt = /对白语言[：:]/.test(effectivePrompt)
+            ? effectivePrompt.replace(/(对白语言[：:])[^\n]*/, `$1 ${targetLanguage}；仅引号内为实际发声台词。`)
+            : `对白语言：${targetLanguage}；仅引号内为实际发声台词。\n${effectivePrompt}`;
+          translatedPromptCache.set(cacheKey, effectivePrompt);
+        } else {
+          effectivePrompt = await translatePromptDialogueForVariant(effectivePrompt, targetLanguage, params.providerId);
+          translatedPromptCache.set(cacheKey, effectivePrompt);
+        }
+      }
+
+      let bindings: GroupBinding[] = [];
+      try {
+        bindings = JSON.parse(g.bindings_json || "[]") as GroupBinding[];
+      } catch {
+        bindings = [];
+      }
+
+      const cellTagToNode = new Map<string, string>(tagToNodeId);
+      const refNodeIdsSet = new Set<string>();
+      for (const b of bindings) {
+        const hit = swapPairs.find((sp) => sp.fromTag === b.tag);
+        if (hit) {
+          cellImpactedBySwap = true;
+          const nid = assetUidToNodeId.get(hit.toAsset.asset_uid);
+          if (nid) {
+            cellTagToNode.set(hit.toAsset.tag_name, nid);
+            refNodeIdsSet.add(nid);
+          }
+        } else {
+          const orig = (b.asset_uid ? assetByUid.get(b.asset_uid) : undefined) || assetByTag.get(b.tag);
+          if (orig) {
+            const nid = assetUidToNodeId.get(orig.asset_uid);
+            if (nid) refNodeIdsSet.add(nid);
+          }
+        }
+      }
+
+      for (const m of effectivePrompt.matchAll(/@([A-Za-z0-9_\u4e00-\u9fa5-]+)/g)) {
+        const nid = cellTagToNode.get(`@${m[1]}`);
+        if (nid) refNodeIdsSet.add(nid);
+      }
+
+      const rawMode = g.video_mode || "multimodal_ref";
+      const kfNodeId = !cellImpactedBySwap && g.keyframe_asset_uid ? assetUidToNodeId.get(g.keyframe_asset_uid) : undefined;
+      const efNodeId = !cellImpactedBySwap && g.endframe_asset_uid ? assetUidToNodeId.get(g.endframe_asset_uid) : undefined;
+      const useFrameMode = (rawMode === "first_frame" || rawMode === "first_last_frame") && Boolean(kfNodeId);
+      const finalRefIds = useFrameMode
+        ? [kfNodeId!, ...(rawMode === "first_last_frame" && efNodeId ? [efNodeId] : [])]
+        : [...refNodeIdsSet];
+      const cliMode = useFrameMode ? "first_last_frame" : finalRefIds.length > 0 ? "m2v" : "t2v";
+
+      const compiledPrompt = useFrameMode
+        ? ensureCleanFeedVisualGuard(stripPromptDialogueGlosses(effectivePrompt)).replace(
+            /@([A-Za-z0-9_\u4e00-\u9fa5-]+)/g,
+            "$1",
+          )
+        : compilePromptWithNodeRefs(effectivePrompt, cellTagToNode);
+
+      const duration = Math.max(4, Math.min(30, Math.ceil(g.seconds)));
+      const cleanVariant = (variant.name || `变体${vIdx + 1}`).replace(/[^\w\u4e00-\u9fa5-]+/g, "_");
+      const modelName = params.model || g.model || proj.default_model;
+      const resName = resolveCliResolutionForModel(
+        modelName,
+        params.resolution || g.resolution || proj.resolution,
+      );
+
+      for (let copyIdx = 0; copyIdx < copiesCount; copyIdx += 1) {
+        const colX = (gIdx * maxCopiesAcrossVariants + copyIdx) * 440;
+        const copySuffix = copiesCount > 1 ? `_s${copyIdx + 1}` : "";
+        const nodeTitle = `${ep.episode_id}_${cleanVariant}_${g.gid}${copySuffix}`;
+
+        if (params.dryRun) {
+          results.push({
+            variantName: variant.name,
+            gid: g.gid,
+            promptText: compiledPrompt,
+            refNodeIds: finalRefIds,
+            nodeId: `dry_video_${cleanVariant}_${g.gid}${copySuffix}`,
+            status: "DRY_RUN",
+            variantKey: cleanVariant,
+            copyIndex: copyIdx + 1,
+            ...(targetLanguage ? { targetLanguage } : {}),
+          });
+          continue;
+        }
+
+        const withinBudget =
+          creditBudgetTotal <= 0 || cumulativeCeilingSpent + perTakeCeiling <= creditBudgetTotal;
+        const shouldRun = mode === "run" && withinBudget;
+        const submitId = shouldRun ? crypto.randomUUID() : "";
+
+        const cliArgs = [
+          "node",
+          "create",
+          "video",
+          "--project-id",
+          targetCanvasId,
+          "--mode",
+          cliMode,
+          "--model",
+          modelName,
+          "--ratio",
+          g.aspect || epAspect,
+          "--resolution",
+          resName,
+          "--duration",
+          String(duration),
+          "--count",
+          "1",
+          "--prompt",
+          compiledPrompt,
+          "--title",
+          nodeTitle,
+          "--x",
+          String(colX),
+          "--y",
+          String(rowY),
+          "--non-interactive",
+          "--format",
+          "json",
+        ];
+        for (const nid of finalRefIds) {
+          cliArgs.push("--ref", `node:${nid}`);
+        }
+        if (shouldRun) {
+          cliArgs.push("--run", "--submit-id", submitId, "--credit-ceiling", String(perTakeCeiling));
+          cumulativeCeilingSpent += perTakeCeiling;
+        }
+
+        emitTelemetry(epDir, {
+          ep_uid: ep.ep_uid,
+          step: "matrix_create_node",
+          msg: `矩阵推送 ${nodeTitle} (${cliMode}, ${duration}s, 关联 ${finalRefIds.length} 个资产节点${shouldRun ? " · 提交生成" : mode === "run" ? " · 超出预算上限转草稿" : " · 草稿"})`,
+        });
+
+        const cliRes = await runDreaminaCliWithRetry(cliArgs, { timeoutMs: 90_000, maxAttempts: 3 });
+        const ids = extractNodeAndSubmitIds(cliRes);
+        if (cliRes.exitCode !== 0 || !ids.nodeId) {
+          const errInfo = extractCliError(cliRes);
+          results.push({
+            variantName: variant.name,
+            gid: g.gid,
+            promptText: compiledPrompt,
+            refNodeIds: finalRefIds,
+            nodeId: ids.nodeId || null,
+            status: "FAILED",
+            error: errInfo.message,
+            variantKey: cleanVariant,
+            copyIndex: copyIdx + 1,
+            ...(targetLanguage ? { targetLanguage } : {}),
+          });
+        } else {
+          const existingMax = db
+            .prepare("SELECT COALESCE(MAX(take_num), 0) AS mx FROM video_takes WHERE group_uid = ?")
+            .get(g.group_uid) as { mx: number };
+          const nextNum = (existingMax?.mx || 0) + 1;
+          const newTakeUid = `${g.group_uid}_take${nextNum}_${crypto.randomUUID().slice(0, 6)}`;
+          const takeStatus = shouldRun ? "SUBMITTED" : "PENDING";
+          db.prepare(
+            `INSERT INTO video_takes (
+               take_uid, group_uid, take_num, dreamina_node_id, dreamina_submit_id,
+               timeline_role, status, variant_key, variant_label, variant_meta_json
+             ) VALUES (?, ?, ?, ?, ?, 'STANDBY_TRACK', ?, ?, ?, ?)`,
+          ).run(
+            newTakeUid,
+            g.group_uid,
+            nextNum,
+            ids.nodeId,
+            shouldRun ? ids.submitId || submitId : null,
+            takeStatus,
+            cleanVariant,
+            variant.name || cleanVariant,
+            JSON.stringify({
+              replacements: variant.replacements || [],
+              targetLanguage: targetLanguage || undefined,
+              hookOverride: variant.hookOverride?.trim() || undefined,
+              styleOverride: variant.styleOverride?.trim() || undefined,
+              copyIndex: copyIdx + 1,
+            }),
+          );
+          results.push({
+            variantName: variant.name,
+            gid: g.gid,
+            promptText: compiledPrompt,
+            refNodeIds: finalRefIds,
+            nodeId: ids.nodeId,
+            status: shouldRun ? "SUBMITTED" : "STAGED",
+            takeUid: newTakeUid,
+            variantKey: cleanVariant,
+            copyIndex: copyIdx + 1,
+            ...(targetLanguage ? { targetLanguage } : {}),
+          });
+        }
+      }
+    }
+  }
+
+  if (!params.dryRun) {
+    sseHub.broadcast("group:status", { ep_uid: ep.ep_uid });
+    sseHub.broadcast("episodes:updated", { ep_uid: ep.ep_uid, project_code: ep.project_code });
+  }
+
+  const succeededNodes = results.filter((r) => r.status !== "FAILED").length;
+  const failedNodes = results.length - succeededNodes;
+  return {
+    ok: failedNodes === 0,
+    mode,
+    canvasId: targetCanvasId,
+    webUrl: `https://jimeng.jianying.com/ai-tool/ai-canvas/${targetCanvasId}`,
+    uploadedAssetsCount,
+    totalNodes: results.length,
+    succeededNodes,
+    failedNodes,
+    results,
+  };
+}
+
+export function exportDeliveryTakes(
+  db: StudioDb,
+  params: {
+    projectCode: string;
+    epUids?: string[];
+    takeUids?: string[];
+    onlyMain?: boolean;
+    folderName?: string;
+  },
+): {
+  ok: true;
+  exportDir: string;
+  exportedCount: number;
+  files: Array<{ takeUid: string; epId: string; gid: string; variantLabel: string; fileName: string; absPath: string }>;
+} {
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(params.projectCode) as
+    | ProjectRow
+    | undefined;
+  if (!proj) throw new Error(`未找到项目 ${params.projectCode}`);
+
+  const projDir = getProjectDir(proj);
+  const stamp = new Date().toISOString().replace(/[:T]/g, "-").slice(0, 16);
+  const safeFolder = (params.folderName || `成片投放包_${stamp}`)
+    .replace(/[<>:"/\\|?*]+/g, "_")
+    .trim();
+  const exportDir = path.join(projDir, "99_delivery", safeFolder);
+
+  const epFilter = params.epUids?.length ? new Set(params.epUids) : null;
+  const takeFilter = params.takeUids?.length ? new Set(params.takeUids) : null;
+
+  const episodes = db
+    .prepare("SELECT * FROM episodes WHERE project_code = ? ORDER BY episode_num ASC")
+    .all(params.projectCode) as EpisodeRow[];
+
+  const files: Array<{
+    takeUid: string;
+    epId: string;
+    gid: string;
+    variantLabel: string;
+    fileName: string;
+    absPath: string;
+  }> = [];
+
+  for (const ep of episodes) {
+    if (epFilter && !epFilter.has(ep.ep_uid)) continue;
+    const epDir = getEpisodeDir(proj, ep.episode_id);
+    const groups = db
+      .prepare("SELECT * FROM draw_groups WHERE ep_uid = ? ORDER BY order_index ASC")
+      .all(ep.ep_uid) as DrawGroupRow[];
+
+    for (const g of groups) {
+      const takes = db
+        .prepare("SELECT * FROM video_takes WHERE group_uid = ? AND status = 'COMPLETED' ORDER BY take_num ASC")
+        .all(g.group_uid) as VideoTakeRow[];
+
+      for (const t of takes) {
+        if (takeFilter && !takeFilter.has(t.take_uid)) continue;
+        if (params.onlyMain && t.timeline_role !== "MAIN_V1") continue;
+        if (!t.rel_file_path) continue;
+        const srcAbs = path.join(epDir, t.rel_file_path);
+        if (!fs.existsSync(srcAbs)) continue;
+
+        fs.mkdirSync(exportDir, { recursive: true });
+        const safeEpTitle = (ep.title || ep.episode_id)
+          .replace(/[<>:"/\\|?*\s]+/g, "_")
+          .replace(/_+/g, "_")
+          .slice(0, 24);
+        const safeVariant = (t.variant_label || "")
+          .replace(/[<>:"/\\|?*\s]+/g, "_")
+          .replace(/_+/g, "_")
+          .slice(0, 28);
+        const destName = `${ep.episode_id}_${safeEpTitle}_${g.gid}${safeVariant ? `_${safeVariant}` : ""}_卡${t.take_num}.mp4`;
+        const destAbs = path.join(exportDir, destName);
+        fs.copyFileSync(srcAbs, destAbs);
+        files.push({
+          takeUid: t.take_uid,
+          epId: ep.episode_id,
+          gid: g.gid,
+          variantLabel: t.variant_label || "",
+          fileName: destName,
+          absPath: destAbs,
+        });
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    exportDir,
+    exportedCount: files.length,
+    files,
+  };
+}
+
+export async function batchPushProjectEpisodesToDreamina(
+  db: StudioDb,
+  params: {
+    projectCode: string;
+    epUids: string[];
+    mode: "stage_only" | "run";
+    model?: string;
+    resolution?: string;
+    takesCount?: number;
+    targetLanguages?: string[];
+    creditBudgetTotal?: number;
+    providerId?: string;
+    dryRun?: boolean;
+    jobId?: string;
+  },
+): Promise<{
+  ok: boolean;
+  processedCount: number;
+  totalNodes: number;
+  succeededNodes: number;
+  failedNodes: number;
+  episodes: Array<{
+    epUid: string;
+    episodeId: string;
+    ok: boolean;
+    totalNodes: number;
+    succeededNodes: number;
+    failedNodes: number;
+    error?: string;
+  }>;
+}> {
+  const uniqueEpUids = [...new Set((params.epUids || []).filter(Boolean))];
+  if (uniqueEpUids.length === 0) {
+    throw new Error("请先勾选至少 1 条已准备提示词的创意单");
+  }
+  const proj = db.prepare("SELECT * FROM projects WHERE project_code = ?").get(params.projectCode) as
+    | ProjectRow
+    | undefined;
+  if (!proj) throw new Error(`未找到项目 ${params.projectCode}`);
+
+  const langs = (params.targetLanguages || []).map((s) => s.trim()).filter(Boolean);
+  const takesCount = Math.max(1, Math.min(4, Math.round(params.takesCount || 1)));
+  const variants: MatrixFissionVariantInput[] =
+    langs.length > 0
+      ? langs.map((lang) => ({
+          name: lang,
+          replacements: [],
+          targetLanguage: lang,
+          takesCount,
+        }))
+      : [{ name: "原版", replacements: [], takesCount }];
+
+  const perTakeCeiling = Math.max(1, proj.credit_ceiling_per_take || 300);
+  let remainingBudget = Number(params.creditBudgetTotal || 0);
+  const episodeSummaries: Array<{
+    epUid: string;
+    episodeId: string;
+    ok: boolean;
+    totalNodes: number;
+    succeededNodes: number;
+    failedNodes: number;
+    error?: string;
+  }> = [];
+
+  for (let i = 0; i < uniqueEpUids.length; i += 1) {
+    const epUid = uniqueEpUids[i];
+    const ep = db.prepare("SELECT * FROM episodes WHERE ep_uid = ?").get(epUid) as EpisodeRow | undefined;
+    if (!ep) {
+      episodeSummaries.push({ epUid, episodeId: epUid, ok: false, totalNodes: 0, succeededNodes: 0, failedNodes: 1, error: "创意单不存在" });
+      continue;
+    }
+    if (params.jobId) {
+      updateTrackedJobProgress(db, params.jobId, {
+        progressPct: Math.round((i / uniqueEpUids.length) * 90),
+        stageDetail: `正在批量推单生成 (${i + 1}/${uniqueEpUids.length}): ${ep.episode_id}`,
+      });
+    }
+    try {
+      const res = await pushCreativeMatrixToDreamina(db, epUid, {
+        mode: params.mode,
+        model: params.model,
+        resolution: params.resolution,
+        dryRun: params.dryRun,
+        providerId: params.providerId,
+        creditBudgetTotal: remainingBudget > 0 ? remainingBudget : undefined,
+        variants,
+      });
+      if (remainingBudget > 0) {
+        const submittedCnt = res.results.filter((r) => r.status === "SUBMITTED").length;
+        remainingBudget = Math.max(0, remainingBudget - submittedCnt * perTakeCeiling);
+      }
+      episodeSummaries.push({
+        epUid,
+        episodeId: ep.episode_id,
+        ok: res.ok,
+        totalNodes: res.totalNodes,
+        succeededNodes: res.succeededNodes,
+        failedNodes: res.failedNodes,
+      });
+    } catch (e) {
+      episodeSummaries.push({
+        epUid,
+        episodeId: ep.episode_id,
+        ok: false,
+        totalNodes: 0,
+        succeededNodes: 0,
+        failedNodes: 1,
+        error: e instanceof Error ? e.message : String(e),
+      });
+    }
+  }
+
+  const totalNodes = episodeSummaries.reduce((acc, s) => acc + s.totalNodes, 0);
+  const succeededNodes = episodeSummaries.reduce((acc, s) => acc + s.succeededNodes, 0);
+  const failedNodes = episodeSummaries.reduce((acc, s) => acc + s.failedNodes, 0);
+
+  return {
+    ok: failedNodes === 0,
+    processedCount: episodeSummaries.length,
+    totalNodes,
+    succeededNodes,
+    failedNodes,
+    episodes: episodeSummaries,
   };
 }

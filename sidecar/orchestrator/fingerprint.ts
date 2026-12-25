@@ -55,17 +55,24 @@ export function getEpisodeDir(
 }
 
 export function computeDrawHash(
-  group: Pick<DrawGroupRow, "prompt_text" | "model" | "resolution" | "seconds">,
+  group: Pick<DrawGroupRow, "prompt_text" | "model" | "resolution" | "seconds"> & {
+    video_mode?: string | null;
+    keyframe_md5?: string | null;
+    endframe_md5?: string | null;
+  },
   assetMd5s: Array<string | null | undefined>,
 ): string {
-  const payload = [
+  const parts = [
     group.prompt_text,
     group.model,
     group.resolution,
     String(Math.ceil(group.seconds)),
     ...assetMd5s.map((m) => m || ""),
-  ].join("||");
-  return computeStringMd5(payload);
+  ];
+  if ((group.video_mode && group.video_mode !== "multimodal_ref") || group.keyframe_md5 || group.endframe_md5) {
+    parts.push(group.video_mode || "multimodal_ref", group.keyframe_md5 || "", group.endframe_md5 || "");
+  }
+  return computeStringMd5(parts.join("||"));
 }
 
 export function computeCompileHash(
@@ -175,7 +182,22 @@ export function recomputeEpisodeDirtyState(
         }
       }
 
-      const currentDrawHash = computeDrawHash(g, currentMd5s);
+      const keyframeAsset = g.keyframe_asset_uid ? assetByUid.get(g.keyframe_asset_uid) : undefined;
+      const endframeAsset = g.endframe_asset_uid ? assetByUid.get(g.endframe_asset_uid) : undefined;
+      if (g.keyframe_asset_uid && (!keyframeAsset || keyframeAsset.status === "MISSING" || !keyframeAsset.file_md5)) {
+        missingAssetName = `首帧定妆图(${g.keyframe_asset_uid})`;
+      } else if (g.endframe_asset_uid && (!endframeAsset || endframeAsset.status === "MISSING" || !endframeAsset.file_md5)) {
+        missingAssetName = `尾帧定妆图(${g.endframe_asset_uid})`;
+      }
+
+      const currentDrawHash = computeDrawHash(
+        {
+          ...g,
+          keyframe_md5: keyframeAsset?.file_md5 ?? null,
+          endframe_md5: endframeAsset?.file_md5 ?? null,
+        },
+        currentMd5s,
+      );
 
       if (missingAssetName) {
         const nextReason = `缺失绑定资产 ${missingAssetName}`;
@@ -187,10 +209,26 @@ export function recomputeEpisodeDirtyState(
         continue;
       }
 
+      if (g.status === "BLOCKED" && (!g.dirty_reason || g.dirty_reason.startsWith("缺失绑定资产"))) {
+        if (!g.h_draw_recorded) {
+          const recoveredStatus = g.prompt_text?.trim() ? "LOCKED" : "SYNCED";
+          stmtGroupStatus.run(recoveredStatus, null, g.group_uid);
+          broadcasts.push({ ep_uid: epUid, group_uid: g.group_uid, gid: g.gid, status: recoveredStatus });
+          dbMutated = true;
+        } else if (g.h_draw_recorded === currentDrawHash) {
+          stmtGroupStatus.run("SYNCED", null, g.group_uid);
+          broadcasts.push({ ep_uid: epUid, group_uid: g.group_uid, gid: g.gid, status: "SYNCED" });
+          syncedGroups.push(g.group_uid);
+          dbMutated = true;
+        }
+      }
+
       if (g.h_draw_recorded && g.h_draw_recorded !== currentDrawHash) {
         const reason = changedAssetName
           ? `绑定参考图 ${changedAssetName} 文件内容已更新`
-          : "提示词或参数已变更，待重新抽卡";
+          : g.keyframe_asset_uid || g.endframe_asset_uid
+            ? "首/尾帧定妆图、提示词或参数已变更，待重新抽卡"
+            : "提示词或参数已变更，待重新抽卡";
         if (g.status !== "DIRTY" || g.dirty_reason !== reason) {
           stmtGroupStatus.run("DIRTY", reason, g.group_uid);
           broadcasts.push({

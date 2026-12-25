@@ -23,7 +23,6 @@ const STAGE_FILTERS: Array<{ id: "all" | OutputStageId; label: string }> = [
   { id: "storyboard", label: "分镜脚本" },
   { id: "prompts", label: "提示词" },
   { id: "takes", label: "视频成片" },
-  { id: "timeline", label: "时间线导出" },
   { id: "exports", label: "根产物" },
 ];
 
@@ -44,7 +43,7 @@ function fileIcon(file: OutputFileItem) {
 }
 
 export function ProjectOutputsView() {
-  const { activeProject, setMainMode, setError } = useStudioStore();
+  const { activeProject, projectEpisodes, setMainMode, setError } = useStudioStore();
   const [report, setReport] = useState<ProjectOutputsReport | null>(null);
   const [loading, setLoading] = useState(false);
   const [stageFilter, setStageFilter] = useState<"all" | OutputStageId>("all");
@@ -54,6 +53,19 @@ export function ProjectOutputsView() {
   const [textPreview, setTextPreview] = useState<ProjectTextPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [copiedPath, setCopiedPath] = useState(false);
+
+  const isCreativeMode = activeProject?.workspace_mode === "creative";
+  const formatEpisodeHeading = useCallback(
+    (ep: { ep_uid: string; episode_id: string; episode_num: number }) => {
+      if (isCreativeMode || ep.episode_id.startsWith("CR")) {
+        const match = projectEpisodes.find((item) => item.ep_uid === ep.ep_uid);
+        const title = match?.title?.trim();
+        return title ? `${ep.episode_id} · ${title}` : `${ep.episode_id} · 创意作品`;
+      }
+      return `第${String(ep.episode_num).padStart(2, "0")}集 (${ep.episode_id})`;
+    },
+    [isCreativeMode, projectEpisodes],
+  );
 
   const loadOutputs = useCallback(async () => {
     if (!activeProject) return;
@@ -105,6 +117,7 @@ export function ProjectOutputsView() {
     if (!report) return [] as Array<{ key: string; title: string; subtitle: string; dirPath: string; items: OutputFileItem[] }>;
     const q = searchText.trim().toLowerCase();
     const matchItem = (f: OutputFileItem) => {
+      if (f.stage === "timeline") return false;
       if (stageFilter !== "all" && f.stage !== stageFilter) return false;
       if (!q) return true;
       return f.name.toLowerCase().includes(q) || f.relPath.toLowerCase().includes(q) || f.stageLabel.toLowerCase().includes(q);
@@ -130,18 +143,18 @@ export function ProjectOutputsView() {
       if (items.length === 0) continue;
       list.push({
         key: ep.ep_uid,
-        title: `第${String(ep.episode_num).padStart(2, "0")}集 (${ep.episode_id})`,
+        title: formatEpisodeHeading(ep),
         subtitle: `${items.length} 个文件 · ${ep.current_gate}`,
         dirPath: ep.ep_dir,
         items,
       });
     }
     return list;
-  }, [report, stageFilter, epFilter, searchText]);
+  }, [report, stageFilter, epFilter, searchText, formatEpisodeHeading]);
 
   if (!activeProject) {
     return (
-      <div style={{ padding: 24, color: "#9AA7BD" }}>请先打开或创建一个短剧项目。</div>
+      <div style={{ padding: 24, color: "#9AA7BD" }}>请先打开或创建一个项目。</div>
     );
   }
 
@@ -170,7 +183,7 @@ export function ProjectOutputsView() {
             <RefreshCw size={12} /> {loading ? "扫描中..." : "刷新扫描"}
           </button>
           <button type="button" className="ot-btn" onClick={() => setMainMode("episode")}>
-            <ArrowLeft size={12} /> 返回当前集
+            <ArrowLeft size={12} /> {isCreativeMode ? "返回当前创意" : "返回当前集"}
           </button>
         </div>
       </div>
@@ -178,14 +191,13 @@ export function ProjectOutputsView() {
       {/* Summary & Filters */}
       <div style={{ padding: "0 20px 10px", display: "flex", flexDirection: "column", gap: 8 }}>
         {report && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: 8 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0, 1fr))", gap: 8 }}>
             {[
               { label: "全项目总文件", value: `${report.summary.total_files}`, sub: formatBytes(report.summary.total_size_bytes), accent: "#60A5FA" },
               { label: "全本资产图", value: `${report.summary.global_assets}`, sub: "00_global_assets", accent: "#34D399" },
               { label: "剧本与分镜", value: `${report.summary.scripts + report.summary.storyboards}`, sub: `${report.summary.scripts} 剧本 / ${report.summary.storyboards} 分镜`, accent: "#CBD5E1" },
               { label: "提示词文件", value: `${report.summary.prompts}`, sub: "04_prompts", accent: "#A78BFA" },
               { label: "视频成片", value: `${report.summary.videos}`, sub: "05_takes (*.mp4)", accent: "#FBBF24" },
-              { label: "时间线导出", value: `${report.summary.timelines + report.summary.exports}`, sub: "FCPXML / XML / .opentake", accent: "#34D399" },
             ].map((card) => (
               <div key={card.label} className="ot-panel" style={{ padding: "8px 10px" }}>
                 <div style={{ fontSize: 11, color: "#9AA7BD" }}>{card.label}</div>
@@ -220,7 +232,7 @@ export function ProjectOutputsView() {
             <option value="__root__">仅根产物与全本资产</option>
             {(report?.episodes || []).map((ep) => (
               <option key={ep.ep_uid} value={ep.episode_id}>
-                第{String(ep.episode_num).padStart(2, "0")}集 ({ep.episode_id}) ({ep.files.length})
+                {formatEpisodeHeading(ep)} ({ep.files.length})
               </option>
             ))}
           </select>

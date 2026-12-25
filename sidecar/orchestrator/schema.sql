@@ -2,16 +2,18 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 
--- 1. 剧目立项主表
+-- 1. 剧目/创意项目立项主表
 CREATE TABLE IF NOT EXISTS projects (
     project_code TEXT PRIMARY KEY,
     project_name TEXT NOT NULL,
     nas_root_path TEXT NOT NULL,
+    workspace_mode TEXT NOT NULL DEFAULT 'drama' CHECK(workspace_mode IN ('creative', 'drama')),
+    default_category TEXT NOT NULL DEFAULT 'drama_series',
     aspect_ratio TEXT NOT NULL DEFAULT '9:16',
-    resolution TEXT NOT NULL DEFAULT '720P',
+    resolution TEXT NOT NULL DEFAULT '480P',
     fps INTEGER NOT NULL DEFAULT 25,
     default_capacity INTEGER NOT NULL DEFAULT 30 CHECK(default_capacity IN (15, 30)),
-    default_model TEXT NOT NULL DEFAULT 'seedance_2.5',
+    default_model TEXT NOT NULL DEFAULT 'dreamina_happywan',
     default_takes_per_group INTEGER NOT NULL DEFAULT 1,
     credit_ceiling_per_take INTEGER NOT NULL DEFAULT 300,
     status TEXT NOT NULL DEFAULT 'IN_PRODUCTION' CHECK(status IN ('PREPARING', 'IN_PRODUCTION', 'POST_FINISHING', 'ARCHIVED')),
@@ -19,12 +21,18 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2. 分集总控与门禁进度表
+-- 2. 分集/创意单总控与门禁进度表
 CREATE TABLE IF NOT EXISTS episodes (
     ep_uid TEXT PRIMARY KEY,
     project_code TEXT NOT NULL REFERENCES projects(project_code) ON DELETE CASCADE,
     episode_id TEXT NOT NULL,
     episode_num INTEGER NOT NULL,
+    title TEXT,
+    category_id TEXT NOT NULL DEFAULT 'drama_series',
+    source_type TEXT NOT NULL DEFAULT 'DRAMA_EPISODE' CHECK(source_type IN ('VIDEO_REMIX', 'SCRIPT_EXTEND', 'MANUAL_BRIEF', 'DRAMA_EPISODE')),
+    source_video_path TEXT,
+    blueprint_json TEXT,
+    template_id TEXT,
     script_md5 TEXT,
     script_word_count INTEGER DEFAULT 0,
     capacity_override INTEGER CHECK(capacity_override IN (15, 30)),
@@ -41,12 +49,13 @@ CREATE TABLE IF NOT EXISTS episodes (
     UNIQUE(project_code, episode_id)
 );
 
--- 3. 全本与分集物理资产白名单表
+-- 3. 三层物理资产与血缘表（母体 master / 配方 recipe / 派生 derived）
 CREATE TABLE IF NOT EXISTS assets (
     asset_uid TEXT PRIMARY KEY,
     project_code TEXT NOT NULL REFERENCES projects(project_code) ON DELETE CASCADE,
     episode_id TEXT,
-    category TEXT NOT NULL CHECK(category IN ('character', 'scene', 'prop', 'patch_anchor')),
+    category TEXT NOT NULL CHECK(category IN ('character', 'product', 'scene', 'prop', 'style_ref', 'keyframe', 'video_frame', 'patch_anchor', 'audio_bgm')),
+    asset_layer TEXT NOT NULL DEFAULT 'master' CHECK(asset_layer IN ('master', 'recipe', 'derived')),
     tag_name TEXT NOT NULL,
     script_alias TEXT,
     voice_profile TEXT,
@@ -54,6 +63,9 @@ CREATE TABLE IF NOT EXISTS assets (
     file_md5 TEXT,
     resolution TEXT,
     status TEXT NOT NULL DEFAULT 'READY' CHECK(status IN ('READY', 'MISSING', 'EXEMPT')),
+    parent_asset_uids TEXT NOT NULL DEFAULT '[]',
+    remix_mode TEXT,
+    remix_prompt TEXT,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -76,8 +88,12 @@ CREATE TABLE IF NOT EXISTS draw_groups (
     parent_group_uid TEXT REFERENCES draw_groups(group_uid),
     seconds REAL NOT NULL DEFAULT 15,
     aspect TEXT NOT NULL DEFAULT '9:16',
-    model TEXT NOT NULL DEFAULT 'seedance_2.5',
-    resolution TEXT NOT NULL DEFAULT '720P',
+    model TEXT NOT NULL DEFAULT 'dreamina_happywan',
+    resolution TEXT NOT NULL DEFAULT '480P',
+    video_mode TEXT NOT NULL DEFAULT 'multimodal_ref' CHECK(video_mode IN ('multimodal_ref', 'first_frame', 'first_last_frame')),
+    keyframe_asset_uid TEXT,
+    endframe_asset_uid TEXT,
+    source_clip_json TEXT,
     bindings_json TEXT NOT NULL DEFAULT '[]',
     shots_json TEXT NOT NULL DEFAULT '[]',
     prompt_text TEXT NOT NULL DEFAULT '',
@@ -158,8 +174,40 @@ CREATE TABLE IF NOT EXISTS review_tickets (
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 9. 爆款创意模板库（来源1反推沉淀 / 跨创意单复用）
+CREATE TABLE IF NOT EXISTS creative_templates (
+    template_uid TEXT PRIMARY KEY,
+    category_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT DEFAULT '',
+    source_video_path TEXT,
+    blueprint_json TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 10. 项目级全集剧本库（智能分集拆解与自动化+LLM选集索引）
+CREATE TABLE IF NOT EXISTS project_script_episodes (
+    script_ep_uid TEXT PRIMARY KEY,
+    project_code TEXT NOT NULL REFERENCES projects(project_code) ON DELETE CASCADE,
+    episode_num INTEGER NOT NULL,
+    episode_label TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    word_count INTEGER NOT NULL DEFAULT 0,
+    scene_count INTEGER NOT NULL DEFAULT 0,
+    characters_json TEXT NOT NULL DEFAULT '[]',
+    hook_score INTEGER NOT NULL DEFAULT 0,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL DEFAULT '',
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE INDEX IF NOT EXISTS idx_episodes_proj ON episodes(project_code, episode_num);
 CREATE INDEX IF NOT EXISTS idx_assets_proj_ep ON assets(project_code, episode_id);
 CREATE INDEX IF NOT EXISTS idx_groups_ep ON draw_groups(ep_uid, order_index);
 CREATE INDEX IF NOT EXISTS idx_takes_group ON video_takes(group_uid, take_num);
 CREATE INDEX IF NOT EXISTS idx_tickets_ep ON review_tickets(ep_uid, status);
+CREATE INDEX IF NOT EXISTS idx_templates_cat ON creative_templates(category_id);
+CREATE INDEX IF NOT EXISTS idx_proj_script_eps_proj ON project_script_episodes(project_code, episode_num);
