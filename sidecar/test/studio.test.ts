@@ -83,6 +83,7 @@ import { generateImageViaArkSeedream, mapAspectToArkSize } from "../workers/asse
 import { seedDefaultAiEngines } from "../orchestrator/engine-center.js";
 import { ideateVideoAnalysisProposals, importProjectVideos } from "../orchestrator/video-library.js";
 import { handleMcpJsonRpcRequest, MAGICLIGHT_MCP_TOOLS } from "../mcp/magiclight-mcp-server.js";
+import { buildMcpConfigSnapshot, installMcpConfig } from "../orchestrator/mcp-config.js";
 import { getVideoProxyProfile } from "../workers/video-analyzer.js";
 import { ingestDraftMarkdown, recheckAndIngestDraft, retimeGroupAndRecheck } from "../workers/skill-runner.js";
 import {
@@ -4986,7 +4987,7 @@ Umumkan: area itu ubah jadi ruang bermain.`),
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
-      if (url.pathname === "/api/dreamina/account") {
+      if (url.pathname === "/api/dreamina/status") {
         return new Response(JSON.stringify({ ok: true, credit: 888 }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
@@ -5020,10 +5021,14 @@ Umumkan: area itu ubah jadi ruang bermain.`),
       injectFetch,
     );
     const listedTools = ((listResp?.result as { tools: typeof MAGICLIGHT_MCP_TOOLS }).tools) || [];
-    expect(listedTools).toHaveLength(10);
+    expect(listedTools).toHaveLength(22);
     expect(listedTools.map((t) => t.name)).toContain("magiclight_start_autopilot");
+    expect(listedTools.map((t) => t.name)).toContain("magiclight_create_project");
+    expect(listedTools.map((t) => t.name)).toContain("magiclight_import_script");
+    expect(listedTools.map((t) => t.name)).toContain("magiclight_stage_canvas_batches");
+    expect(listedTools.map((t) => t.name)).toContain("magiclight_create_rework_ticket");
 
-    // Health call must redact arkApiKey
+    // Health call must redact arkApiKey and hit /api/dreamina/status
     const healthResp = await handleMcpJsonRpcRequest(
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "magiclight_health", arguments: {} } },
       "http://127.0.0.1:17890",
@@ -5032,8 +5037,9 @@ Umumkan: area itu ubah jadi ruang bermain.`),
     const healthText = ((healthResp?.result as { content: Array<{ text: string }> }).content[0].text) || "";
     expect(healthText).not.toContain("secret-ark-key-999");
     expect(healthText).toContain('"arkApiKeyConfigured": true');
+    expect(healthText).toContain('"credit": 888');
 
-    // List projects via MCP
+    // List projects & fixed overview route (/api/projects/:code)
     const projResp = await handleMcpJsonRpcRequest(
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "magiclight_list_projects", arguments: {} } },
       "http://127.0.0.1:17890",
@@ -5041,6 +5047,145 @@ Umumkan: area itu ubah jadi ruang bermain.`),
     );
     const projText = ((projResp?.result as { content: Array<{ text: string }> }).content[0].text) || "";
     expect(projText).toContain("PAUT");
+
+    const overviewResp = await handleMcpJsonRpcRequest(
+      {
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "magiclight_get_project_overview", arguments: { projectCode: "PAUT" } },
+      },
+      "http://127.0.0.1:17890",
+      injectFetch,
+    );
+    const overviewParsed = JSON.parse(
+      ((overviewResp?.result as { content: Array<{ text: string }> }).content[0].text) || "{}",
+    ) as { projectCode: string; project: { project_code: string }; episodes: unknown[] };
+    expect(overviewParsed.projectCode).toBe("PAUT");
+    expect(overviewParsed.project.project_code).toBe("PAUT");
+    expect(Array.isArray(overviewParsed.episodes)).toBe(true);
+
+    // Full-lifecycle MCP calls: create project -> split script -> tasks -> outputs -> templates -> rework ticket
+    const mcpProjectRoot = path.join(tmpRoot, "mcp_nas_root");
+    fs.mkdirSync(mcpProjectRoot, { recursive: true });
+    const createProjResp = await handleMcpJsonRpcRequest(
+      {
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: {
+          name: "magiclight_create_project",
+          arguments: { projectCode: "MCPX", projectName: "MCP全流程测试", nasRootPath: mcpProjectRoot },
+        },
+      },
+      "http://127.0.0.1:17890",
+      injectFetch,
+    );
+    expect(((createProjResp?.result as { content: Array<{ text: string }> }).content[0].text) || "").toContain("MCPX");
+
+    const splitScriptResp = await handleMcpJsonRpcRequest(
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "tools/call",
+        params: {
+          name: "magiclight_import_script",
+          arguments: {
+            projectCode: "MCPX",
+            mode: "split_episodes",
+            rawText: "第1集\n场景：客厅\n女主转身推门离开。",
+          },
+        },
+      },
+      "http://127.0.0.1:17890",
+      injectFetch,
+    );
+    const splitText = ((splitScriptResp?.result as { content: Array<{ text: string }> }).content[0].text) || "";
+    expect(splitText).toContain("MCPX_EP01");
+
+    const [tasksResp, outputsResp, templatesResp, ticketResp] = await Promise.all([
+      handleMcpJsonRpcRequest(
+        { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "magiclight_list_tasks", arguments: { projectCode: "MCPX" } } },
+        "http://127.0.0.1:17890",
+        injectFetch,
+      ),
+      handleMcpJsonRpcRequest(
+        { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "magiclight_list_outputs", arguments: { projectCode: "MCPX" } } },
+        "http://127.0.0.1:17890",
+        injectFetch,
+      ),
+      handleMcpJsonRpcRequest(
+        { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "magiclight_list_templates", arguments: {} } },
+        "http://127.0.0.1:17890",
+        injectFetch,
+      ),
+      handleMcpJsonRpcRequest(
+        {
+          jsonrpc: "2.0",
+          id: 11,
+          method: "tools/call",
+          params: {
+            name: "magiclight_create_rework_ticket",
+            arguments: { epUid: "MCPX_EP01", comment: "角色转身手指穿帮，需要局部重绘" },
+          },
+        },
+        "http://127.0.0.1:17890",
+        injectFetch,
+      ),
+    ]);
+    expect(((tasksResp?.result as { content: Array<{ text: string }> }).content[0].text) || "").toContain("summary");
+    expect(((outputsResp?.result as { content: Array<{ text: string }> }).content[0].text) || "").toContain("MCPX");
+    expect(((templatesResp?.result as { content: Array<{ text: string }> }).content[0].text) || "").toContain("[");
+    expect(((ticketResp?.result as { content: Array<{ text: string }> }).content[0].text) || "").toContain("MCPX_EP01");
+
+    // Verify /api/system/mcp-config & isolated config installers preserve existing settings and stay idempotent
+    const mcpHttpRes = await app.inject({ method: "GET", url: "/api/system/mcp-config" });
+    expect(mcpHttpRes.statusCode).toBe(200);
+    const mcpHttpBody = mcpHttpRes.json() as { toolCount: number; tools: unknown[]; runtime: { exists: boolean } };
+    expect(mcpHttpBody.toolCount).toBe(22);
+    expect(mcpHttpBody.runtime.exists).toBe(true);
+
+    const cfgTmp = fs.mkdtempSync(path.join(os.tmpdir(), "magiclight-mcp-cfg-"));
+    const fakeDistDir = path.join(cfgTmp, "packaged-sidecar");
+    fs.mkdirSync(fakeDistDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeDistDir, process.platform === "win32" ? "node.exe" : "node"), "stub");
+    fs.writeFileSync(path.join(fakeDistDir, "mcp-server.mjs"), "// stub");
+
+    const antigravityCfg = path.join(cfgTmp, "antigravity_mcp.json");
+    fs.writeFileSync(
+      antigravityCfg,
+      JSON.stringify({ mcpServers: { existingServer: { command: "npx", args: ["-y", "demo"] } } }, null, 2),
+      "utf-8",
+    );
+    const codexCfg = path.join(cfgTmp, "codex_config.toml");
+    fs.writeFileSync(
+      codexCfg,
+      'model = "gpt-5.6-sol"\n\n[mcp_servers.other_tool]\ncommand = "echo"\nargs = ["ok"]\n',
+      "utf-8",
+    );
+
+    const cfgOpts = {
+      runtimeDir: fakeDistDir,
+      antigravityConfigPath: antigravityCfg,
+      codexConfigPath: codexCfg,
+      sidecarUrl: "http://127.0.0.1:17890",
+    };
+    const agRes = installMcpConfig("antigravity", cfgOpts);
+    expect(agRes.snapshot.runtime.mode).toBe("packaged");
+    expect(agRes.snapshot.antigravity.installed).toBe(true);
+    const agJson = JSON.parse(fs.readFileSync(antigravityCfg, "utf-8")) as { mcpServers: Record<string, unknown> };
+    expect(agJson.mcpServers.existingServer).toBeTruthy();
+    expect(agJson.mcpServers["magiclight-ai"]).toBeTruthy();
+
+    const cxRes1 = installMcpConfig("codex", cfgOpts);
+    const cxRes2 = installMcpConfig("codex", cfgOpts);
+    expect(cxRes1.snapshot.codex.installed).toBe(true);
+    expect(cxRes2.snapshot.codex.installed).toBe(true);
+    const codexRaw = fs.readFileSync(codexCfg, "utf-8");
+    expect(codexRaw).toContain('model = "gpt-5.6-sol"');
+    expect(codexRaw).toContain("[mcp_servers.other_tool]");
+    expect(codexRaw.match(/\[mcp_servers\.magiclight_ai\]/g)).toHaveLength(1);
+    expect(buildMcpConfigSnapshot(cfgOpts).toolCount).toBe(22);
   });
 
   it("enforces CORS allowlist, /api/media path guard, arkApiKey redaction, and SQLite Autopilot recovery", async () => {
@@ -6456,7 +6601,7 @@ Umumkan: area itu ubah jadi ruang bermain.`),
     expect(fs.existsSync(exported.files[0].absPath)).toBe(true);
   });
 
-  it("reports version 1.1.2 on /api/health, allows http://tauri.localhost CORS, and resolves OPENTAKE_FFMPEG / OPENTAKE_FFPROBE env overrides", async () => {
+  it("reports version 1.1.3 on /api/health, allows http://tauri.localhost CORS, and resolves OPENTAKE_FFMPEG / OPENTAKE_FFPROBE env overrides", async () => {
     const server = buildServer(db);
     try {
       const res = await server.inject({
@@ -6468,7 +6613,7 @@ Umumkan: area itu ubah jadi ruang bermain.`),
       expect(res.headers["access-control-allow-origin"]).toBe("http://tauri.localhost");
       const body = res.json() as { ok: boolean; version: string };
       expect(body.ok).toBe(true);
-      expect(body.version).toBe("1.1.2");
+      expect(body.version).toBe("1.1.3");
     } finally {
       await server.close();
     }

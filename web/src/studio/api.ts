@@ -78,6 +78,9 @@ import type {
   VideoProxyPreset,
   VisionEngineMode,
   WorkspaceMode,
+  McpClientTarget,
+  McpConfigSnapshot,
+  McpInstallResult,
 } from "./types";
 
 export const SIDECAR_BASE = "http://127.0.0.1:17890";
@@ -1729,6 +1732,12 @@ export const studioApi = {
   getSystemDiagnostics: () => req<EnvironmentDiagnosticsReport>("/api/system/diagnostics"),
   getLocalAiTools: (force = false) =>
     req<LocalAiToolsReport>(`/api/system/local-ai-tools${force ? "?force=1" : ""}`),
+  getMcpConfig: () => req<McpConfigSnapshot>("/api/system/mcp-config"),
+  installMcpConfig: (target: McpClientTarget) =>
+    req<McpInstallResult>("/api/system/mcp-config/install", {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    }),
   listProjectOutputs: (code: string) =>
     req<ProjectOutputsReport>(`/api/projects/${encodeURIComponent(code)}/outputs`),
   readProjectText: (filePath: string) =>

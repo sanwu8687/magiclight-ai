@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Bot,
+  Check,
   CheckCircle2,
+  Copy,
   Cpu,
   ExternalLink,
   Keyboard,
+  Plug,
   RefreshCw,
   Save,
   Settings2,
@@ -22,6 +26,8 @@ import { isWindowsTauri, WindowControls } from "./WindowControls";
 import type {
   CodexConfigInfo,
   EnvironmentDiagnosticsReport,
+  McpClientTarget,
+  McpConfigSnapshot,
   StudioGlobalSettings,
 } from "../types";
 import { UpdateSettingsControl } from "../../components/settings/UpdateDialog";
@@ -35,11 +41,12 @@ import {
   withSelectedModelOption,
 } from "../utils/dreaminaModels";
 
-type ModalTabId = "workflow" | "env" | "shortcuts" | "updates";
+type ModalTabId = "workflow" | "mcp" | "env" | "shortcuts" | "updates";
 
 const GITHUB_RELEASES_WEB_URL = "https://github.com/sanwu8687/magiclight-ai/releases";
 
 function mapPaneToModalTab(pane: SettingsPaneId): ModalTabId {
+  if (pane === "mcp") return "mcp";
   if (pane === "shortcuts") return "shortcuts";
   if (pane === "about") return "updates";
   if (pane === "appearance" || pane === "import" || pane === "storage") return "env";
@@ -96,6 +103,56 @@ export function MagicLightSettingsModal() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [sidecarError, setSidecarError] = useState<string | null>(null);
+  const [mcpSnapshot, setMcpSnapshot] = useState<McpConfigSnapshot | null>(null);
+  const [mcpBusyTarget, setMcpBusyTarget] = useState<McpClientTarget | "refresh" | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const loadMcpConfig = useCallback(async () => {
+    setMcpBusyTarget("refresh");
+    try {
+      const snap = await studioApi.getMcpConfig();
+      setMcpSnapshot(snap);
+    } catch (e) {
+      setSidecarError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMcpBusyTarget(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMcpConfig();
+  }, [loadMcpConfig]);
+
+  async function handleInstallMcp(target: McpClientTarget) {
+    setMcpBusyTarget(target);
+    setNotice(null);
+    setSidecarError(null);
+    try {
+      const res = await studioApi.installMcpConfig(target);
+      setMcpSnapshot(res.snapshot);
+      setNotice(
+        `已写入 ${target === "antigravity" ? "Antigravity" : "Codex CLI"} MCP 配置（${res.configPath}），重启对应客户端后生效`,
+      );
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setSidecarError(msg);
+      setError(msg);
+    } finally {
+      setMcpBusyTarget(null);
+    }
+  }
+
+  async function handleCopyText(key: string, value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch (e) {
+      setSidecarError(e instanceof Error ? e.message : "剪贴板写入失败，请手动选中复制");
+    }
+  }
 
   const panelRef = useRef<HTMLDivElement>(null);
 
@@ -211,6 +268,7 @@ export function MagicLightSettingsModal() {
 
   const navItems: Array<{ id: ModalTabId; label: string; desc: string; icon: typeof Settings2 }> = [
     { id: "workflow", label: "工作流与模型", desc: "Codex / 立项默认参数", icon: Sparkles },
+    { id: "mcp", label: "智能体接入 (MCP)", desc: "Antigravity / Codex 一键接入", icon: Plug },
     { id: "env", label: "媒体与环境", desc: "预览性能 / CLI 路径 / 自检", icon: Wrench },
     { id: "shortcuts", label: "快捷键", desc: "工作区与预览快捷键", icon: Keyboard },
     { id: "updates", label: "版本更新", desc: `v${__APP_VERSION__} 检查升级`, icon: RefreshCw },
@@ -894,6 +952,325 @@ export function MagicLightSettingsModal() {
                       <div style={{ fontSize: 12, color: "#9AA7BD" }}>正在检查本机工具链...</div>
                     )}
                   </div>
+                </>
+              )}
+
+              {tab === "mcp" && (
+                <>
+                  <div style={cardStyle}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12 }}>
+                      <div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>
+                          <Bot size={15} color="#60A5FA" />
+                          <span>外部智能体一键接入（MCP Stdio Server）</span>
+                          {mcpSnapshot && (
+                            <span
+                              style={{
+                                fontSize: 11,
+                                fontWeight: 600,
+                                padding: "2px 8px",
+                                borderRadius: 999,
+                                background: "rgba(37, 99, 235, 0.16)",
+                                border: "1px solid rgba(96, 165, 250, 0.35)",
+                                color: "#93C5FD",
+                              }}
+                            >
+                              {mcpSnapshot.toolCount} 个全流程工具
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#9AA7BD", marginTop: 4 }}>
+                          自动绑定当前魔光 AI 安装包内置 Node 运行时与 MCP 入口，无需安装系统 Node 或源码仓库。默认保持零积分建壳止损。
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ot-btn"
+                        disabled={mcpBusyTarget !== null}
+                        onClick={() => void loadMcpConfig()}
+                      >
+                        <RefreshCw size={12} /> 刷新状态
+                      </button>
+                    </div>
+
+                    {mcpSnapshot ? (
+                      <>
+                        <div
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: 8,
+                            border: "1px solid #232C3D",
+                            background: "#0D1118",
+                            fontSize: 11.5,
+                            color: "#9AA7BD",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 4,
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                            <span>
+                              当前运行时模式：
+                              <strong style={{ color: mcpSnapshot.runtime.exists ? "#34D399" : "#FBBF24", marginLeft: 4 }}>
+                                {mcpSnapshot.runtime.mode === "packaged"
+                                  ? "安装包独立内置运行时"
+                                  : mcpSnapshot.runtime.mode === "dev_bundle"
+                                    ? "本地构建产物运行时"
+                                    : "TSX 源码开发运行时"}
+                              </strong>
+                            </span>
+                            <span style={{ color: "#647188" }}>Sidecar: {mcpSnapshot.sidecarUrl}</span>
+                          </div>
+                          <div style={{ wordBreak: "break-all", color: "#647188" }}>
+                            Command: <code style={{ color: "#CBD5E1" }}>{mcpSnapshot.runtime.command}</code>
+                          </div>
+                          <div style={{ wordBreak: "break-all", color: "#647188" }}>
+                            Entry: <code style={{ color: "#CBD5E1" }}>{mcpSnapshot.runtime.serverEntryPath}</code>
+                          </div>
+                        </div>
+
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                          {/* Antigravity */}
+                          <div
+                            style={{
+                              padding: 12,
+                              borderRadius: 8,
+                              border: "1px solid #232C3D",
+                              background: "#0D1118",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <div style={{ fontSize: 13, fontWeight: 700, color: "#EEF2F8" }}>Antigravity</div>
+                              <span
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  color: mcpSnapshot.antigravity.installed ? "#34D399" : "#FBBF24",
+                                }}
+                              >
+                                {mcpSnapshot.antigravity.installed ? "已配置" : "未写入"}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 11, color: "#647188", wordBreak: "break-all" }}>
+                              {mcpSnapshot.antigravity.configPath}
+                            </div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button
+                                type="button"
+                                className="ot-btn ot-btn-primary"
+                                style={{ flex: 1, justifyContent: "center" }}
+                                disabled={mcpBusyTarget !== null}
+                                onClick={() => void handleInstallMcp("antigravity")}
+                              >
+                                <Plug size={12} />
+                                {mcpBusyTarget === "antigravity"
+                                  ? "写入中..."
+                                  : mcpSnapshot.antigravity.installed
+                                    ? "更新 Antigravity 配置"
+                                    : "一键写入 Antigravity"}
+                              </button>
+                              <button
+                                type="button"
+                                className="ot-btn"
+                                onClick={() => void handleCopyText("antigravity", mcpSnapshot.antigravity.jsonSnippet)}
+                              >
+                                {copiedKey === "antigravity" ? <Check size={12} color="#34D399" /> : <Copy size={12} />}
+                                {copiedKey === "antigravity" ? "已复制" : "复制 JSON"}
+                              </button>
+                            </div>
+                            <pre
+                              style={{
+                                margin: 0,
+                                padding: 10,
+                                borderRadius: 6,
+                                background: "#090C12",
+                                border: "1px solid #1E2738",
+                                color: "#CBD5E1",
+                                fontSize: 10.5,
+                                lineHeight: 1.45,
+                                overflowX: "auto",
+                                fontFamily: "var(--font-mono, Consolas, monospace)",
+                              }}
+                            >
+                              {mcpSnapshot.antigravity.jsonSnippet}
+                            </pre>
+                          </div>
+
+                          {/* Codex CLI */}
+                          <div
+                            style={{
+                              padding: 12,
+                              borderRadius: 8,
+                              border: "1px solid #232C3D",
+                              background: "#0D1118",
+                              display: "flex",
+                              flexDirection: "column",
+                              gap: 10,
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <div style={{ fontSize: 13, fontWeight: 700, color: "#EEF2F8" }}>Codex CLI</div>
+                              <span
+                                style={{
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  color: mcpSnapshot.codex.installed ? "#34D399" : "#FBBF24",
+                                }}
+                              >
+                                {mcpSnapshot.codex.installed ? "已配置" : "未写入"}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 11, color: "#647188", wordBreak: "break-all" }}>
+                              {mcpSnapshot.codex.configPath}
+                            </div>
+                            <div style={{ display: "flex", gap: 8 }}>
+                              <button
+                                type="button"
+                                className="ot-btn ot-btn-primary"
+                                style={{ flex: 1, justifyContent: "center" }}
+                                disabled={mcpBusyTarget !== null}
+                                onClick={() => void handleInstallMcp("codex")}
+                              >
+                                <Plug size={12} />
+                                {mcpBusyTarget === "codex"
+                                  ? "写入中..."
+                                  : mcpSnapshot.codex.installed
+                                    ? "更新 Codex 配置"
+                                    : "一键写入 Codex"}
+                              </button>
+                              <button
+                                type="button"
+                                className="ot-btn"
+                                onClick={() => void handleCopyText("codex", mcpSnapshot.codex.tomlSnippet)}
+                              >
+                                {copiedKey === "codex" ? <Check size={12} color="#34D399" /> : <Copy size={12} />}
+                                {copiedKey === "codex" ? "已复制" : "复制 TOML"}
+                              </button>
+                            </div>
+                            <pre
+                              style={{
+                                margin: 0,
+                                padding: 10,
+                                borderRadius: 6,
+                                background: "#090C12",
+                                border: "1px solid #1E2738",
+                                color: "#CBD5E1",
+                                fontSize: 10.5,
+                                lineHeight: 1.45,
+                                overflowX: "auto",
+                                fontFamily: "var(--font-mono, Consolas, monospace)",
+                              }}
+                            >
+                              {mcpSnapshot.codex.tomlSnippet}
+                            </pre>
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ fontSize: 12, color: "#9AA7BD" }}>正在读取 MCP 运行时配置...</div>
+                    )}
+                  </div>
+
+                  {mcpSnapshot && (
+                    <>
+                      <div style={cardStyle}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>
+                          开箱即用智能体指令模板（点击复制后发给 Antigravity / Codex）
+                        </div>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                          {mcpSnapshot.promptExamples.map((ex) => (
+                            <div
+                              key={ex.id}
+                              style={{
+                                padding: "10px 12px",
+                                borderRadius: 8,
+                                border: "1px solid #232C3D",
+                                background: "#0D1118",
+                                display: "flex",
+                                flexDirection: "column",
+                                gap: 6,
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                  <span style={{ fontSize: 12.5, fontWeight: 600, color: "#EEF2F8" }}>{ex.title}</span>
+                                  <span
+                                    style={{
+                                      fontSize: 10.5,
+                                      padding: "1px 6px",
+                                      borderRadius: 4,
+                                      background: "#171D29",
+                                      border: "1px solid #28344B",
+                                      color: "#93C5FD",
+                                    }}
+                                  >
+                                    {ex.workflow === "drama" ? "短剧全流程" : "创意复刻"}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="ot-btn"
+                                  onClick={() => void handleCopyText(`prompt:${ex.id}`, ex.prompt)}
+                                >
+                                  {copiedKey === `prompt:${ex.id}` ? (
+                                    <Check size={12} color="#34D399" />
+                                  ) : (
+                                    <Copy size={12} />
+                                  )}
+                                  {copiedKey === `prompt:${ex.id}` ? "已复制" : "复制指令"}
+                                </button>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: "#9AA7BD", lineHeight: 1.5 }}>{ex.prompt}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div style={cardStyle}>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                          <div style={{ fontSize: 13.5, fontWeight: 700, color: "#EEF2F8" }}>
+                            已暴露 MCP 工具目录（{mcpSnapshot.toolCount}）
+                          </div>
+                          <span style={{ fontSize: 11, color: "#647188" }}>Stdio JSON-RPC 2.0</span>
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                          {mcpSnapshot.tools.map((tool) => (
+                            <div
+                              key={tool.name}
+                              style={{
+                                padding: "8px 10px",
+                                borderRadius: 7,
+                                border: "1px solid #232C3D",
+                                background: "#0D1118",
+                              }}
+                            >
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                                <code style={{ fontSize: 11.5, fontWeight: 700, color: "#93C5FD" }}>{tool.name}</code>
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    padding: "1px 6px",
+                                    borderRadius: 4,
+                                    background: "#171D29",
+                                    color: "#9AA7BD",
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {tool.category}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11, color: "#9AA7BD", marginTop: 4, lineHeight: 1.45 }}>
+                                {tool.description}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 

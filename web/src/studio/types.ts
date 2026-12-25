@@ -1459,3 +1459,57 @@ export interface ProjectVideoAnalysisItem {
   created_at: string;
   updated_at: string;
 }
+
+export type McpClientTarget = "codex" | "antigravity";
+
+export interface McpToolCatalogItem {
+  name: string;
+  category: string;
+  description: string;
+}
+
+export interface McpRuntimeInfo {
+  mode: "packaged" | "dev_bundle" | "dev_tsx";
+  command: string;
+  args: string[];
+  serverEntryPath: string;
+  exists: boolean;
+  sidecarUrl: string;
+}
+
+export interface McpPromptExample {
+  id: string;
+  title: string;
+  workflow: "drama" | "creative";
+  prompt: string;
+}
+
+export interface McpConfigSnapshot {
+  sidecarUrl: string;
+  runtime: McpRuntimeInfo;
+  toolCount: number;
+  tools: McpToolCatalogItem[];
+  antigravity: {
+    configPath: string;
+    exists: boolean;
+    installed: boolean;
+    serverName: string;
+    jsonSnippet: string;
+  };
+  codex: {
+    configPath: string;
+    exists: boolean;
+    installed: boolean;
+    serverName: string;
+    tomlSnippet: string;
+  };
+  promptExamples: McpPromptExample[];
+}
+
+export interface McpInstallResult {
+  ok: true;
+  target: McpClientTarget;
+  configPath: string;
+  serverName: string;
+  snapshot: McpConfigSnapshot;
+}

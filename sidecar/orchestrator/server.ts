@@ -48,6 +48,11 @@ import {
   type CustomLlmConfig,
 } from "./llm-discovery.js";
 import {
+  buildMcpConfigSnapshot,
+  installMcpConfig,
+  type McpClientTarget,
+} from "./mcp-config.js";
+import {
   batchAutoFixSafeIssues,
   batchFixMissingAsset,
   batchFixUnboundTag,
@@ -3863,6 +3868,24 @@ export function buildServer(db: StudioDb) {
   app.get<{ Querystring: { force?: string } }>("/api/system/local-ai-tools", async (req) =>
     detectLocalAiTools(req.query?.force === "1"),
   );
+
+  app.get("/api/system/mcp-config", async () => {
+    const port = process.env.PORT || "17890";
+    return buildMcpConfigSnapshot({ sidecarUrl: `http://127.0.0.1:${port}` });
+  });
+
+  app.post<{ Body: { target?: McpClientTarget } }>("/api/system/mcp-config/install", async (req, reply) => {
+    try {
+      const target = req.body?.target;
+      if (target !== "codex" && target !== "antigravity") {
+        return reply.code(400).send({ error: "不支持的客户端目标，仅支持 codex 或 antigravity" });
+      }
+      const port = process.env.PORT || "17890";
+      return installMcpConfig(target, { sidecarUrl: `http://127.0.0.1:${port}` });
+    } catch (e) {
+      return reply.code(400).send({ error: e instanceof Error ? e.message : String(e) });
+    }
+  });
 
   app.get<{ Params: { code: string }; Querystring: { force?: string } }>(
     "/api/projects/:code/outputs",
