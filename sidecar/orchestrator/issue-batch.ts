@@ -1,9 +1,8 @@
 import fs from "node:fs";
-import path from "node:path";
 import { writeEpisodeManifest } from "./asset-manager.js";
 import type { StudioDb } from "./db.js";
 import { resolveEpisodeFile } from "./episode-files.js";
-import { getEpisodeDir, getProjectDir } from "./fingerprint.js";
+import { getEpisodeDir } from "./fingerprint.js";
 import { sseHub } from "./sse.js";
 import type {
   AssetRow,

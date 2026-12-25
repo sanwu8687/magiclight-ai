@@ -1,13 +1,11 @@
-import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { ensureEpisodeDirs, registerAssetFile } from "../orchestrator/asset-manager.js";
 import { getFfmpegBinary } from "../orchestrator/auto-editor.js";
 import { getRepoRoot, type StudioDb } from "../orchestrator/db.js";
 import { getActiveAiEngineRow, type AiEngineDbRow } from "../orchestrator/engine-center.js";
-import { getEpisodeDir, getProjectDir } from "../orchestrator/fingerprint.js";
+import { getProjectDir } from "../orchestrator/fingerprint.js";
 import { getLlmSnapshot, resolveAntigravityBinary, resolveProviderSecret } from "../orchestrator/llm-discovery.js";
 import { resolveEffectiveCodexModel } from "../orchestrator/studio-settings.js";
 import { sseHub } from "../orchestrator/sse.js";
@@ -24,19 +22,11 @@ import type {
   VideoSegmentInfo,
   VisionEngineMode,
 } from "../orchestrator/types.js";
+import { execFileSafe, spawnSafe } from "../orchestrator/win-spawn.js";
 import { extractJsonObject, getCreativeCategory, saveBlueprintAndGroups } from "./creative-planner.js";
 import { probeVideoFile } from "./dreamina-worker.js";
 import { alignTranscriptToSegments, detectLocalAiTools, transcribeVideoAudioLocal } from "./local-asr.js";
 import { formatCodexExecError, invokeSelectedLlm } from "./skill-runner.js";
-
-const execFileAsync = promisify(execFile);
-
-function quoteWinArg(arg: string): string {
-  if (/[\s"&|<>^()]/.test(arg)) {
-    return `"${arg.replace(/"/g, '\\"')}"`;
-  }
-  return arg;
-}
 
 function runCodexVisionOnce(
   promptText: string,
@@ -57,12 +47,10 @@ function runCodexVisionOnce(
     tmpOut,
     "-",
   ];
-  const args = process.platform === "win32" ? rawArgs.map(quoteWinArg) : rawArgs;
 
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    const child = spawnSafe(cmd, rawArgs, {
       cwd,
-      shell: process.platform === "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
     let stdout = "";
@@ -324,7 +312,7 @@ export async function transcodeVideoForLlm(params: {
       "+faststart",
       outPath,
     ];
-    await execFileAsync(ff, args, { timeout: 120_000, windowsHide: true });
+    await execFileSafe(ff, args, { timeout: 120_000 });
   };
 
   let actualHasAudio = keepAudio;
@@ -405,7 +393,6 @@ async function callAntigravityVideoExec(params: {
   onStream?: (delta: string, totalChars: number) => void;
 }): Promise<string> {
   const bin = resolveAntigravityBinary();
-  const useShell = bin === "agy" && process.platform === "win32";
   const guardedPrompt = [
     `【系统强约束】请立即且仅调用一次 \`view_file\` 工具直接读取视频文件 "${params.proxyVideoPath}"，完整观看其连续画面动作、运镜规律并直接收听其音频与台词。`,
     "严禁调用任何终端命令（run_command），严禁写入/修改任何文件，严禁读取其他无关文件。阅读完视频后，直接按以下指令作答：",
@@ -417,7 +404,7 @@ async function callAntigravityVideoExec(params: {
   ].join("\n");
 
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(
+    const child = spawnSafe(
       bin,
       [
         "--model",
@@ -435,9 +422,7 @@ async function callAntigravityVideoExec(params: {
       ],
       {
         cwd: params.cwd,
-        shell: useShell,
         stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
       },
     );
 
@@ -1211,10 +1196,10 @@ export async function extractAndPreprocessVideoFiles(params: {
 
   const rawCuts: number[] = [];
   try {
-    const { stderr } = await execFileAsync(
+    const { stderr } = await execFileSafe(
       ff,
       ["-y", "-i", videoPath, "-vf", "select='gt(scene,0.32)',showinfo", "-f", "null", "-"],
-      { timeout: 60_000, windowsHide: true },
+      { timeout: 60_000 },
     );
     for (const m of stderr.matchAll(/pts_time:([0-9]+(?:\.[0-9]+)?)/g)) {
       const t = Number(m[1]);
@@ -1244,24 +1229,24 @@ export async function extractAndPreprocessVideoFiles(params: {
     const endFramePath = path.join(framesDir, `shot_${pad}_end.jpg`);
     const stripPath = path.join(framesDir, `shot_${pad}_strip.jpg`);
 
-    await execFileAsync(
+    await execFileSafe(
       ff,
       ["-y", "-loglevel", "error", "-ss", startTs.toFixed(2), "-i", videoPath, "-frames:v", "1", "-q:v", "3", startFramePath],
-      { timeout: 20_000, windowsHide: true },
+      { timeout: 20_000 },
     );
-    await execFileAsync(
+    await execFileSafe(
       ff,
       ["-y", "-loglevel", "error", "-ss", midTs.toFixed(2), "-i", videoPath, "-frames:v", "1", "-q:v", "3", midFramePath],
-      { timeout: 20_000, windowsHide: true },
+      { timeout: 20_000 },
     );
-    await execFileAsync(
+    await execFileSafe(
       ff,
       ["-y", "-loglevel", "error", "-ss", endTs.toFixed(2), "-i", videoPath, "-frames:v", "1", "-q:v", "3", endFramePath],
-      { timeout: 20_000, windowsHide: true },
+      { timeout: 20_000 },
     );
 
     try {
-      await execFileAsync(
+      await execFileSafe(
         ff,
         [
           "-y",
@@ -1279,7 +1264,7 @@ export async function extractAndPreprocessVideoFiles(params: {
           "3",
           stripPath,
         ],
-        { timeout: 20_000, windowsHide: true },
+        { timeout: 20_000 },
       );
     } catch {
       fs.copyFileSync(startFramePath, stripPath);
@@ -1384,7 +1369,7 @@ export async function extractAndPreprocessVideoFiles(params: {
       const inputs = sheetFrames.flatMap((p) => ["-i", p]);
       const scales = sheetFrames.map((_, idx) => `[${idx}:v]scale=240:-2[v${idx}]`).join(";");
       const stacks = sheetFrames.map((_, idx) => `[v${idx}]`).join("");
-      await execFileAsync(
+      await execFileSafe(
         ff,
         [
           "-y",
@@ -1397,7 +1382,7 @@ export async function extractAndPreprocessVideoFiles(params: {
           "3",
           contactSheetPath,
         ],
-        { timeout: 25_000, windowsHide: true },
+        { timeout: 25_000 },
       );
     } catch {
       fs.copyFileSync(sheetFrames[0], contactSheetPath);

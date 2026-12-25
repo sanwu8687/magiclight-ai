@@ -14,6 +14,7 @@ import {
   Ticket,
   Wand2,
 } from "lucide-react";
+import { openProjectPath } from "../../store/projectActions";
 import { useEditorUiStore } from "../../store/uiStore";
 import { studioApi } from "../api";
 import { useStudioStore } from "../store/useStudioStore";
@@ -65,7 +66,6 @@ export function StudioTimelineShell() {
         autoSelectBestTake: true,
         generateSrt: true,
       });
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(res.bundlePath);
       await refreshActiveEpisode();
       pushToast(
@@ -96,7 +96,6 @@ export function StudioTimelineShell() {
     try {
       setBusy(true);
       const res = await studioApi.buildTimeline(activeEpisodeUid);
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(res.bundlePath);
       await refreshActiveEpisode();
       pushToast(`重新装轨完成：${res.clips} 个片段 (${res.totalSec}s)`);
@@ -127,7 +126,6 @@ export function StudioTimelineShell() {
     await openEpisode(epUid, 4);
     const latest = useStudioStore.getState().episodeDetail;
     if (latest?.bundle_path) {
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(latest.bundle_path);
     }
   }

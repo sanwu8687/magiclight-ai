@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import sidecarPkg from "../package.json" with { type: "json" };
 import {
   batchDeleteAssetRecords,
   commitSplitScripts,
@@ -378,7 +379,7 @@ export function buildServer(db: StudioDb) {
 
   app.get("/api/health", async () => ({
     ok: true,
-    version: "1.1.2",
+    version: sidecarPkg.version,
     features: ["issues-batch-v2"],
     ts: new Date().toISOString(),
   }));

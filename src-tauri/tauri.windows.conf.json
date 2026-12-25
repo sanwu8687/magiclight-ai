@@ -4,11 +4,6 @@
       "binaries/ffmpeg",
       "binaries/ffprobe"
     ],
-    "resources": {
-      "../LICENSE": "LICENSE",
-      "../NOTICE": "NOTICE",
-      "resources/ffmpeg": "ffmpeg"
-    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

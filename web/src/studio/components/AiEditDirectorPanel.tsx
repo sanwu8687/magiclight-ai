@@ -13,6 +13,7 @@ import {
   Wand2,
   X,
 } from "lucide-react";
+import { openProjectPath } from "../../store/projectActions";
 import { useEditorUiStore } from "../../store/uiStore";
 import { studioApi, subscribeStudioEvents } from "../api";
 import { useStudioStore } from "../store/useStudioStore";
@@ -98,7 +99,6 @@ export function AiEditDirectorPanel({ open, onClose }: AiEditDirectorPanelProps)
   if (!open) return null;
 
   async function reloadBundle(bundlePath: string) {
-    const { openProjectPath } = await import("../../store/projectActions");
     await openProjectPath(bundlePath);
     await refreshActiveEpisode();
   }

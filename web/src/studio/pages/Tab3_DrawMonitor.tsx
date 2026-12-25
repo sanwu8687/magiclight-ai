@@ -14,6 +14,7 @@ import {
   Star,
   Terminal,
 } from "lucide-react";
+import { openProjectPath } from "../../store/projectActions";
 import { useEditorUiStore } from "../../store/uiStore";
 import { Wrench as ReworkWrenchIcon } from "lucide-react";
 import { mediaStreamUrl, studioApi, subscribeStudioEvents } from "../api";
@@ -291,7 +292,6 @@ export function Tab3DrawMonitor() {
     setStudioShellActive(true);
     setActiveTab(4);
     try {
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(res.bundlePath);
       setAppView("editor");
       pushToast(`已自动装轨 ${res.clips} 个片段（${res.totalSec}s）`);

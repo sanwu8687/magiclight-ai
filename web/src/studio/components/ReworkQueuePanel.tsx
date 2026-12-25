@@ -7,6 +7,7 @@ import {
   Play,
   Sparkles,
 } from "lucide-react";
+import { openProjectPath } from "../../store/projectActions";
 import { useEditorUiStore } from "../../store/uiStore";
 import { mediaStreamUrl, studioApi } from "../api";
 import { useStudioStore } from "../store/useStudioStore";
@@ -88,7 +89,6 @@ export function ReworkQueuePanel({
     );
     if (!res) return;
     try {
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(res.bundlePath);
     } catch {
       // ok if timeline isn't currently mounted

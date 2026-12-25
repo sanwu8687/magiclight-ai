@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { getDreaminaAccountStatus } from "../workers/dreamina-worker.js";
 import { getStudioDataDir, resolveFfmpegBinary } from "./db.js";
 import {
@@ -11,10 +9,9 @@ import {
   selectLlmProvider,
   type LlmDiscoverySnapshot,
 } from "./llm-discovery.js";
+import { execFileSafe } from "./win-spawn.js";
 
 export { getStudioDataDir };
-
-const execFileAsync = promisify(execFile);
 
 export type StudioAspectRatio = "9:16" | "16:9" | "3:4" | "4:3" | "1:1" | "21:9";
 export type StudioResolution = "480P" | "720P" | "1080P" | "2K" | "4K";
@@ -513,10 +510,8 @@ async function probeBinary(
   timeoutMs = 2500,
 ): Promise<{ ok: boolean; line: string; error?: string }> {
   try {
-    const { stdout, stderr } = await execFileAsync(bin, args, {
+    const { stdout, stderr } = await execFileSafe(bin, args, {
       timeout: timeoutMs,
-      shell: process.platform === "win32",
-      windowsHide: true,
     });
     const combined = `${stdout || ""}\n${stderr || ""}`
       .split(/\r?\n/)

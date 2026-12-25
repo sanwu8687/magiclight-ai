@@ -1,8 +1,6 @@
-import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { writeEpisodeManifest } from "../orchestrator/asset-manager.js";
 import { resolveEpisodeFile } from "../orchestrator/episode-files.js";
 import { getRepoRoot, resolveBundledSkillDir, type StudioDb } from "../orchestrator/db.js";
@@ -10,7 +8,6 @@ import { parseDraftMarkdown, retimeGroupPrompt } from "../orchestrator/draft-par
 import {
   computeDrawHash,
   getEpisodeDir,
-  getProjectDir,
   writeEpisodeStateSnapshot,
 } from "../orchestrator/fingerprint.js";
 import { getLlmSnapshot, resolveAntigravityBinary, resolveProviderSecret } from "../orchestrator/llm-discovery.js";
@@ -23,10 +20,9 @@ import type {
   EpisodeRow,
   ProjectRow,
 } from "../orchestrator/types.js";
+import { execFileSafe, spawnSafe } from "../orchestrator/win-spawn.js";
 import { writeDialogueSourceFile } from "./dialogue-extract.js";
 import { isTransientUploadOrCanvasError } from "./dreamina-worker.js";
-
-const execFileAsync = promisify(execFile);
 
 export interface SubmitCheckResult {
   errors: string[];
@@ -257,9 +253,8 @@ function runCodexExecOnce(
   ];
 
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, {
+    const child = spawnSafe(cmd, args, {
       cwd,
-      shell: process.platform === "win32",
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -344,7 +339,6 @@ async function callAntigravityExec(
   onChunk?: (delta: string) => void,
 ): Promise<string> {
   const bin = resolveAntigravityBinary();
-  const useShell = bin === "agy" && process.platform === "win32";
   const guardedPrompt = [
     "【系统强约束】本次为纯文本生成任务，禁止调用任何本地工具（包括读取或写入文件、列出目录、执行终端命令、联网搜索、调用子代理等），不要请求任何工具权限，所有必需的剧本与资产信息已完整附在下方输入中，请直接输出最终 Markdown 正文。",
     "",
@@ -352,7 +346,7 @@ async function callAntigravityExec(
   ].join("\n");
 
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(
+    const child = spawnSafe(
       bin,
       [
         "--input-format",
@@ -365,7 +359,6 @@ async function callAntigravityExec(
       ],
       {
         cwd,
-        shell: useShell,
         stdio: ["pipe", "pipe", "pipe"],
       },
     );
@@ -432,11 +425,9 @@ async function callAntigravityExec(
 async function callClaudeExec(prompt: string, cwd: string): Promise<string> {
   const cmd = process.platform === "win32" ? "claude.cmd" : "claude";
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, ["-p", "--output-format", "text"], {
+    const child = spawnSafe(cmd, ["-p", "--output-format", "text"], {
       cwd,
-      shell: process.platform === "win32",
       stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
     });
     let stdout = "";
     let stderr = "";
@@ -618,7 +609,7 @@ export async function runSubmitCheck(
   }
 
   try {
-    const res = await execFileAsync("python", args, {
+    const res = await execFileSafe("python", args, {
       timeout: 30_000,
       env: { ...process.env, PYTHONUTF8: "1" },
     });

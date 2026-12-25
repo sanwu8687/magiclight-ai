@@ -41,9 +41,9 @@ import { readProjectTextFile, scanProjectOutputs } from "../orchestrator/project
 import {
   applyTicketPromptAndLock,
   createStructuredReworkTicket,
-  hotSwapTakeIntoTimeline,
 } from "../orchestrator/rework-service.js";
 import { buildServer } from "../orchestrator/server.js";
+import { prepareCliCommand } from "../orchestrator/win-spawn.js";
 import { recoverInterruptedJobs } from "../orchestrator/task-center.js";
 import {
   loadStudioSettings,
@@ -6492,5 +6492,22 @@ Umumkan: area itu ubah jadi ruang bermain.`),
       else process.env.OPENTAKE_FFPROBE = prevFfprobe;
       fs.rmSync(fakeBinDir, { recursive: true, force: true });
     }
+  });
+
+  it("prepares Windows .cmd shims via cmd.exe /d /s /c without shell:true while passing native executables directly", () => {
+    const winExe = prepareCliCommand("C:\\Program Files\\ffmpeg\\ffmpeg.exe", ["-version"], "win32");
+    expect(winExe.command).toBe("C:\\Program Files\\ffmpeg\\ffmpeg.exe");
+    expect(winExe.args).toEqual(["-version"]);
+    expect(winExe.windowsVerbatimArguments).toBeUndefined();
+
+    const winCmd = prepareCliCommand("codex.cmd", ["exec", "--sandbox", "read-only", "hello world"], "win32");
+    expect(winCmd.command.toLowerCase()).toContain("cmd.exe");
+    expect(winCmd.windowsVerbatimArguments).toBe(true);
+    expect(winCmd.args.slice(0, 3)).toEqual(["/d", "/s", "/c"]);
+    expect(winCmd.args[3]).toContain("codex.cmd");
+    expect(winCmd.args[3]).toContain('"hello world"');
+
+    const posix = prepareCliCommand("codex", ["--version"], "linux");
+    expect(posix).toEqual({ command: "codex", args: ["--version"] });
   });
 });

@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { getStudioDataDir, type StudioDb } from "./db.js";
 import {
   discoverLlmProviders,
@@ -22,8 +20,7 @@ import type {
   HardwareProfile,
   LlmProviderInfo,
 } from "./types.js";
-
-const execFileAsync = promisify(execFile);
+import { execFileSafe } from "./win-spawn.js";
 
 export interface AiEngineDbRow {
   id: string;
@@ -466,13 +463,11 @@ async function execProbe(
   cmd: string,
   args: string[],
   timeoutMs = 1800,
-  useShell = false,
+  _useShell = false,
 ): Promise<{ ok: boolean; stdout: string; error?: string }> {
   try {
-    const res = await execFileAsync(cmd, args, {
+    const res = await execFileSafe(cmd, args, {
       timeout: timeoutMs,
-      shell: useShell && process.platform === "win32",
-      windowsHide: true,
     });
     return { ok: true, stdout: (res.stdout || res.stderr || "").trim() };
   } catch (e) {

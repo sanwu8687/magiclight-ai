@@ -11,8 +11,12 @@ import { SettingsView } from "./components/settings/SettingsView";
 import { UpdateCenter } from "./components/settings/UpdateDialog";
 import { LibraryView } from "./components/media/LibraryView";
 import { MotionStudio } from "./components/motion/MotionStudio";
-import { StudioApp } from "./studio/StudioApp";
-import { StudioTimelineShell } from "./studio/components/StudioTimelineBar";
+const StudioApp = lazy(() =>
+  import("./studio/StudioApp").then((m) => ({ default: m.StudioApp })),
+);
+const StudioTimelineShell = lazy(() =>
+  import("./studio/components/StudioTimelineBar").then((m) => ({ default: m.StudioTimelineShell })),
+);
 
 const MagicLightSettingsModal = lazy(() =>
   import("./studio/components/MagicLightSettingsModal").then((m) => ({ default: m.MagicLightSettingsModal })),

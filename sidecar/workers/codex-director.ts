@@ -1,8 +1,6 @@
-import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   buildGroupSnapshots,
   extractFirstJsonObject,
@@ -18,8 +16,7 @@ import { getEpisodeDir, getProjectDir } from "../orchestrator/fingerprint.js";
 import { sseHub } from "../orchestrator/sse.js";
 import { loadStudioSettings, readCodexConfig } from "../orchestrator/studio-settings.js";
 import type { DrawGroupRow, EpisodeRow, ProjectRow, VideoTakeRow } from "../orchestrator/types.js";
-
-const execFileAsync = promisify(execFile);
+import { execFileSafe, spawnSafe } from "../orchestrator/win-spawn.js";
 
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
@@ -93,10 +90,8 @@ function getOrCreateInternalSession(epUid: string): InternalSession {
 export async function isLocalCodexCliAvailable(): Promise<boolean> {
   const cmd = process.platform === "win32" ? "codex.cmd" : "codex";
   try {
-    await execFileAsync(cmd, ["--version"], {
+    await execFileSafe(cmd, ["--version"], {
       timeout: 5000,
-      shell: process.platform === "win32",
-      windowsHide: true,
     });
     return true;
   } catch {
@@ -171,7 +166,7 @@ export async function extractEpisodeContactSheets(
     const t2 = Math.max(0.2, dur * 0.5).toFixed(2);
     const t3 = Math.max(0.4, dur * 0.88).toFixed(2);
     try {
-      await execFileAsync(
+      await execFileSafe(
         ff,
         [
           "-y",
@@ -413,13 +408,6 @@ function buildActionOutputSchema(): Record<string, unknown> {
   };
 }
 
-function quoteWinArg(arg: string): string {
-  if (/[\s"&|<>^()]/.test(arg)) {
-    return `"${arg.replace(/"/g, '\\"')}"`;
-  }
-  return arg;
-}
-
 export async function runCodexDirectorTurn(
   db: StudioDb,
   epUid: string,
@@ -545,7 +533,6 @@ export async function runCodexDirectorTurn(
   });
 
   const cmd = process.platform === "win32" ? "codex.cmd" : "codex";
-  const spawnArgs = process.platform === "win32" ? rawArgs.map(quoteWinArg) : rawArgs;
 
   events.push(
     emit(
@@ -559,10 +546,8 @@ export async function runCodexDirectorTurn(
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(cmd, spawnArgs, {
+      const child = spawnSafe(cmd, rawArgs, {
         cwd: epDir,
-        shell: process.platform === "win32",
-        windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
       });
 

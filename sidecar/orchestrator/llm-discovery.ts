@@ -1,12 +1,9 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { getRepoRoot, getStudioDataDir } from "./db.js";
 import type { LlmProviderInfo } from "./types.js";
-
-const execFileAsync = promisify(execFile);
+import { execFileSafe } from "./win-spawn.js";
 
 const DISCOVERY_CACHE_TTL_MS = 30_000;
 let cachedDiscovery: { ts: number; snapshot: LlmDiscoverySnapshot } | null = null;
@@ -79,10 +76,8 @@ async function detectCodex(): Promise<LlmProviderInfo> {
   let version = "";
   try {
     const cmd = process.platform === "win32" ? "codex.cmd" : "codex";
-    const res = await execFileAsync(cmd, ["--version"], {
+    const res = await execFileSafe(cmd, ["--version"], {
       timeout: 2500,
-      shell: process.platform === "win32",
-      windowsHide: true,
     });
     cliInstalled = true;
     version = (res.stdout || res.stderr || "").trim();
@@ -134,14 +129,13 @@ async function detectAntigravity(): Promise<LlmProviderInfo> {
   }
 
   const bin = resolveAntigravityBinary();
-  const useShell = bin === "agy" && process.platform === "win32";
 
   let cliInstalled = false;
   let version = "";
   let loggedIn = false;
   const [verRes, loginRes] = await Promise.allSettled([
-    execFileAsync(bin, ["--version"], { timeout: 2500, shell: useShell, windowsHide: true }),
-    execFileAsync(bin, ["login", "--status"], { timeout: 2500, shell: useShell, windowsHide: true }),
+    execFileSafe(bin, ["--version"], { timeout: 2500 }),
+    execFileSafe(bin, ["login", "--status"], { timeout: 2500 }),
   ]);
   if (verRes.status === "fulfilled") {
     cliInstalled = true;
@@ -277,10 +271,8 @@ async function detectClaude(): Promise<LlmProviderInfo> {
   let available = false;
   let reason = "未检测到 claude 命令";
   try {
-    const res = await execFileAsync(cmd, ["--version"], {
+    const res = await execFileSafe(cmd, ["--version"], {
       timeout: 2000,
-      shell: process.platform === "win32",
-      windowsHide: true,
     });
     available = true;
     const ver = (res.stdout || res.stderr || "").trim();

@@ -10,6 +10,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { openProjectPath } from "../../store/projectActions";
 import { useEditorUiStore } from "../../store/uiStore";
 import { studioApi } from "../api";
 import { useStudioStore } from "../store/useStudioStore";
@@ -91,7 +92,6 @@ export function DeliveryQcModal({ open, onClose }: DeliveryQcModalProps) {
           autoSelectBestTake: true,
           generateSrt: true,
         });
-        const { openProjectPath } = await import("../../store/projectActions");
         await openProjectPath(res.bundlePath);
         pushToast("已完成智能装轨与字幕对齐");
       }
@@ -118,7 +118,6 @@ export function DeliveryQcModal({ open, onClose }: DeliveryQcModalProps) {
       });
       setPackaged(res);
       setQc(res.qc);
-      const { openProjectPath } = await import("../../store/projectActions");
       await openProjectPath(res.bundlePath);
       await refreshActiveEpisode();
       pushToast(`全套成片交付打包完成（总长 ${res.totalDurationSec}s）`);

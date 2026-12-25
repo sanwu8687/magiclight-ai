@@ -1161,7 +1161,7 @@ async function waitAndDownloadTake(params: {
   epDir: string;
   drawHash: string;
 }): Promise<VideoTakeRow> {
-  const { db, ep, proj, group, take, canvasId, submitId, epDir, drawHash } = params;
+  const { db, ep, group, take, canvasId, submitId, epDir, drawHash } = params;
 
   emitTelemetry(epDir, {
     ep_uid: ep.ep_uid,

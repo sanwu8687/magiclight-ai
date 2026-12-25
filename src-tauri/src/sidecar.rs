@@ -94,13 +94,28 @@ fn open_sidecar_log_file(app: &AppHandle) -> Option<fs::File> {
         .ok()
 }
 
+fn append_sidecar_log_error(app: &AppHandle, message: &str) {
+    if let Ok(log_dir) = app.path().app_local_data_dir() {
+        let _ = fs::create_dir_all(&log_dir);
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("sidecar.log"))
+        {
+            let _ = writeln!(file, "{}", message);
+        }
+    }
+}
+
 pub fn spawn_if_needed(app: &AppHandle) {
     if is_port_listening(SIDECAR_PORT) {
         return;
     }
 
     let Some(raw_script_path) = find_sidecar_script(app) else {
-        eprintln!("[MagicLight Sidecar] dist/server.mjs not found; skipping auto-spawn");
+        let msg = "[MagicLight Sidecar] dist/server.mjs not found; skipping auto-spawn";
+        eprintln!("{}", msg);
+        append_sidecar_log_error(app, msg);
         return;
     };
     let script_path = strip_verbatim_prefix(raw_script_path);
@@ -156,7 +171,13 @@ pub fn spawn_if_needed(app: &AppHandle) {
             }
         }
         Err(err) => {
-            eprintln!("[MagicLight Sidecar] failed to start node {}: {}", script_path.display(), err);
+            let msg = format!(
+                "[MagicLight Sidecar] failed to start node {}: {}",
+                script_path.display(),
+                err
+            );
+            eprintln!("{}", msg);
+            append_sidecar_log_error(app, &msg);
         }
     }
 }
