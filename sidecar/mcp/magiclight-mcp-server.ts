@@ -437,9 +437,10 @@ export function runStdioMcpServer(): void {
   });
 }
 
+const normalizeEntryPath = (p: string) => path.resolve(p.replace(/^\\\\\?\\/, "")).toLowerCase();
 const isEntrypoint =
   Boolean(process.argv[1]) &&
-  path.resolve(fileURLToPath(import.meta.url)).toLowerCase() === path.resolve(process.argv[1]).toLowerCase();
+  normalizeEntryPath(fileURLToPath(import.meta.url)) === normalizeEntryPath(process.argv[1]);
 
 if (isEntrypoint) {
   runStdioMcpServer();

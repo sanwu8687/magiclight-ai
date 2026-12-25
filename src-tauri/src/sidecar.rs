@@ -53,6 +53,20 @@ fn find_sidecar_script(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{}", stripped));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
 fn find_node_binary(script_path: &Path) -> PathBuf {
     let bin_name = if cfg!(target_os = "windows") {
         "node.exe"
@@ -85,19 +99,22 @@ pub fn spawn_if_needed(app: &AppHandle) {
         return;
     }
 
-    let Some(script_path) = find_sidecar_script(app) else {
+    let Some(raw_script_path) = find_sidecar_script(app) else {
         eprintln!("[MagicLight Sidecar] dist/server.mjs not found; skipping auto-spawn");
         return;
     };
+    let script_path = strip_verbatim_prefix(raw_script_path);
 
     // Working directory is sidecar/ when script is <...>/sidecar/dist/server.mjs
-    let work_dir = script_path
-        .parent()
-        .and_then(|d| d.parent())
-        .map(|d| d.to_path_buf())
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+    let work_dir = strip_verbatim_prefix(
+        script_path
+            .parent()
+            .and_then(|d| d.parent())
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))),
+    );
 
-    let node_bin = find_node_binary(&script_path);
+    let node_bin = strip_verbatim_prefix(find_node_binary(&script_path));
     let (stdout_cfg, stderr_cfg) = match open_sidecar_log_file(app) {
         Some(mut file) => {
             let _ = writeln!(
@@ -118,6 +135,7 @@ pub fn spawn_if_needed(app: &AppHandle) {
     cmd.arg(&script_path)
         .current_dir(&work_dir)
         .env("PORT", SIDECAR_PORT.to_string())
+        .env("MAGICLIGHT_SIDECAR_AUTOSTART", "1")
         .stdin(Stdio::null())
         .stdout(stdout_cfg)
         .stderr(stderr_cfg);

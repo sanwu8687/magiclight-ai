@@ -378,7 +378,7 @@ export function buildServer(db: StudioDb) {
 
   app.get("/api/health", async () => ({
     ok: true,
-    version: "1.1.1",
+    version: "1.1.2",
     features: ["issues-batch-v2"],
     ts: new Date().toISOString(),
   }));
@@ -4144,9 +4144,11 @@ export async function startServer(port = Number(process.env.PORT || 17890)) {
   return { app, db };
 }
 
+const normalizeEntryPath = (p: string) => path.resolve(p.replace(/^\\\\\?\\/, "")).toLowerCase();
 const isEntrypoint =
-  Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase();
+  process.env.MAGICLIGHT_SIDECAR_AUTOSTART === "1" ||
+  (Boolean(process.argv[1]) &&
+    normalizeEntryPath(process.argv[1]) === normalizeEntryPath(fileURLToPath(import.meta.url)));
 
 if (isEntrypoint) {
   startServer().catch((err) => {
