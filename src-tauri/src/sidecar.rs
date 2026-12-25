@@ -1,5 +1,7 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -51,6 +53,33 @@ fn find_sidecar_script(app: &AppHandle) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn find_node_binary(script_path: &Path) -> PathBuf {
+    let bin_name = if cfg!(target_os = "windows") {
+        "node.exe"
+    } else {
+        "node"
+    };
+    if let Some(dist_dir) = script_path.parent() {
+        let bundled = dist_dir.join(bin_name);
+        if bundled.is_file() {
+            return bundled;
+        }
+    }
+    PathBuf::from("node")
+}
+
+fn open_sidecar_log_file(app: &AppHandle) -> Option<fs::File> {
+    let log_dir = app.path().app_local_data_dir().ok()?;
+    fs::create_dir_all(&log_dir).ok()?;
+    let log_path = log_dir.join("sidecar.log");
+    OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&log_path)
+        .ok()
+}
+
 pub fn spawn_if_needed(app: &AppHandle) {
     if is_port_listening(SIDECAR_PORT) {
         return;
@@ -68,13 +97,30 @@ pub fn spawn_if_needed(app: &AppHandle) {
         .map(|d| d.to_path_buf())
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
 
-    let mut cmd = Command::new("node");
+    let node_bin = find_node_binary(&script_path);
+    let (stdout_cfg, stderr_cfg) = match open_sidecar_log_file(app) {
+        Some(mut file) => {
+            let _ = writeln!(
+                file,
+                "[MagicLight Sidecar] spawning {} {}",
+                node_bin.display(),
+                script_path.display()
+            );
+            match file.try_clone() {
+                Ok(err_file) => (Stdio::from(file), Stdio::from(err_file)),
+                Err(_) => (Stdio::null(), Stdio::from(file)),
+            }
+        }
+        None => (Stdio::null(), Stdio::null()),
+    };
+
+    let mut cmd = Command::new(&node_bin);
     cmd.arg(&script_path)
         .current_dir(&work_dir)
         .env("PORT", SIDECAR_PORT.to_string())
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+        .stdout(stdout_cfg)
+        .stderr(stderr_cfg);
 
     #[cfg(target_os = "windows")]
     {

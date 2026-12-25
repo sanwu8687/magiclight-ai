@@ -86,6 +86,10 @@ jobs:
           if (-not $env:TAURI_SIGNING_PRIVATE_KEY) {
             throw 'TAURI_SIGNING_PRIVATE_KEY secret is required'
           }
+          $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim([char]0xFEFF, [char]0x0D, [char]0x0A, ' ')
+          if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim([char]0xFEFF, [char]0x0D, [char]0x0A, ' ')
+          }
           $updCfg = Join-Path $env:RUNNER_TEMP 'tauri-updater-enable.json'
           [System.IO.File]::WriteAllText($updCfg, '{"bundle":{"createUpdaterArtifacts":true}}', [System.Text.UTF8Encoding]::new($false))
           .\web\node_modules\.bin\tauri.cmd build --bundles nsis --config $updCfg
@@ -98,6 +102,12 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:TAURI_SIGNING_PRIVATE_KEY) {
+            $env:TAURI_SIGNING_PRIVATE_KEY = $env:TAURI_SIGNING_PRIVATE_KEY.Trim([char]0xFEFF, [char]0x0D, [char]0x0A, ' ')
+          }
+          if ($env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {
+            $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD.Trim([char]0xFEFF, [char]0x0D, [char]0x0A, ' ')
+          }
           $conf = Get-Content -Raw 'src-tauri/tauri.conf.json' | ConvertFrom-Json
           $tag = if ($env:GITHUB_REF_TYPE -eq 'tag') {
             $env:GITHUB_REF_NAME

@@ -6456,14 +6456,19 @@ Umumkan: area itu ubah jadi ruang bermain.`),
     expect(fs.existsSync(exported.files[0].absPath)).toBe(true);
   });
 
-  it("reports version 1.1.0 on /api/health and resolves OPENTAKE_FFMPEG / OPENTAKE_FFPROBE env overrides", async () => {
+  it("reports version 1.1.1 on /api/health, allows http://tauri.localhost CORS, and resolves OPENTAKE_FFMPEG / OPENTAKE_FFPROBE env overrides", async () => {
     const server = buildServer(db);
     try {
-      const res = await server.inject({ method: "GET", url: "/api/health" });
+      const res = await server.inject({
+        method: "GET",
+        url: "/api/health",
+        headers: { origin: "http://tauri.localhost" },
+      });
       expect(res.statusCode).toBe(200);
+      expect(res.headers["access-control-allow-origin"]).toBe("http://tauri.localhost");
       const body = res.json() as { ok: boolean; version: string };
       expect(body.ok).toBe(true);
-      expect(body.version).toBe("1.1.0");
+      expect(body.version).toBe("1.1.1");
     } finally {
       await server.close();
     }

@@ -97,6 +97,14 @@ function copyPackageTree(pkgName, fromJsonPath) {
 
 copyPackageTree("better-sqlite3", path.join(sidecarRoot, "package.json"));
 
+// 4. Copy the exact Node.js runtime matching better-sqlite3's compiled ABI
+const nodeBinName = process.platform === "win32" ? "node.exe" : "node";
+const destNodeBin = path.join(distDir, nodeBinName);
+fs.copyFileSync(process.execPath, destNodeBin);
+if (process.platform !== "win32") {
+  fs.chmodSync(destNodeBin, 0o755);
+}
+
 console.log(
-  `[bundle-sidecar] Ready: dist/server.mjs + dist/mcp-server.mjs + schema.sql + ${copied.size} native runtime package(s): ${[...copied].join(", ")}`,
+  `[bundle-sidecar] Ready: dist/server.mjs + dist/mcp-server.mjs + schema.sql + ${nodeBinName} + ${copied.size} native runtime package(s): ${[...copied].join(", ")}`,
 );

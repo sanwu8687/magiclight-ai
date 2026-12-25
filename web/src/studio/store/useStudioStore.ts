@@ -346,8 +346,27 @@ export const useStudioStore = create<StudioState>((set, get) => ({
   },
 
   bootstrap: async () => {
+    const maxAttempts = 8;
+    let connected = false;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        await studioApi.health();
+        connected = true;
+        break;
+      } catch {
+        if (attempt < maxAttempts - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+        }
+      }
+    }
+    if (!connected) {
+      set({
+        sidecarOnline: false,
+        errorBanner: `未连接到本地 Studio 后台服务 (${SIDECAR_BASE})，请点击右上角「重连」或重启魔光 AI`,
+      });
+      return;
+    }
     try {
-      await studioApi.health();
       set({ sidecarOnline: true, errorBanner: null });
       await Promise.all([
         get().loadProjects(),
@@ -369,7 +388,7 @@ export const useStudioStore = create<StudioState>((set, get) => ({
     } catch {
       set({
         sidecarOnline: false,
-        errorBanner: `未连接到本地 Studio Sidecar 服务 (${SIDECAR_BASE})，请运行 start_studio.ps1`,
+        errorBanner: `未连接到本地 Studio 后台服务 (${SIDECAR_BASE})，请点击右上角「重连」或重启魔光 AI`,
       });
     }
   },

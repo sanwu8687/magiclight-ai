@@ -331,7 +331,7 @@ async function runOrEnqueueTask<T>(
 function isAllowedCorsOrigin(origin?: string): boolean {
   if (!origin) return true;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
-  if (/^(tauri|https):\/\/(localhost|tauri\.localhost)$/i.test(origin)) return true;
+  if (/^(tauri|https?):\/\/(localhost|tauri\.localhost)(:\d+)?$/i.test(origin)) return true;
   return false;
 }
 
@@ -378,7 +378,7 @@ export function buildServer(db: StudioDb) {
 
   app.get("/api/health", async () => ({
     ok: true,
-    version: "1.1.0",
+    version: "1.1.1",
     features: ["issues-batch-v2"],
     ts: new Date().toISOString(),
   }));
